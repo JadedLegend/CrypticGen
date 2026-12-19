@@ -68,21 +68,37 @@ function record(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
 }
 
-function parseOutput(value) {
-  if (typeof value === 'string') {
-    // Some providers wrap valid JSON in a fenced block.
-    const fence = String.fromCharCode(96).repeat(3);
-    let json = value.trim();
-    if (json.startsWith(fence) && json.endsWith(fence)) {
-      const lineEnd = json.indexOf('\n');
-      if (lineEnd >= 0) json = json.slice(lineEnd + 1, -3).trim();
-    }
-    try {
-      value = JSON.parse(json);
-    } catch {
-      throw new Error('The model returned invalid JSON. Choose a model that reliably returns structured text.');
+// Pull the JSON object out of a reply that may carry reasoning tags, a fence, or a sentence around it.
+function extractJson(text) {
+  const fence = String.fromCharCode(96).repeat(3);
+  let body = text.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '').trim();
+  const fenced = body.indexOf(fence);
+  if (fenced >= 0) {
+    const lineEnd = body.indexOf('\n', fenced);
+    const close = body.indexOf(fence, lineEnd + 1);
+    if (lineEnd >= 0 && close > lineEnd) body = body.slice(lineEnd + 1, close).trim();
+  }
+  try { return JSON.parse(body); } catch { /* look for an object inside the text */ }
+  for (let start = body.indexOf('{'); start >= 0; start = body.indexOf('{', start + 1)) {
+    let depth = 0;
+    let inString = false;
+    for (let i = start; i < body.length; i += 1) {
+      const char = body[i];
+      if (inString) {
+        if (char === '\\') i += 1;
+        else if (char === '"') inString = false;
+      } else if (char === '"') inString = true;
+      else if (char === '{') depth += 1;
+      else if (char === '}' && --depth === 0) {
+        try { return JSON.parse(body.slice(start, i + 1)); } catch { break; }
+      }
     }
   }
+  throw new Error('The model returned invalid JSON. Choose a model that reliably returns structured text.');
+}
+
+function parseOutput(value) {
+  if (typeof value === 'string') value = extractJson(value);
   if (!record(value)) throw new Error('The model did not return a JSON object.');
   return value;
 }
@@ -158,7 +174,7 @@ async function send(url, {key, signal, payload, name = 'OpenRouter', headers, ti
     if (timeout.aborted) throw new Error(`${name} did not respond in time.`);
     throw new Error(`Could not connect to ${name}. Check your connection and try again.`, { cause: error });
   }
-  if (!response.ok) throw new Error(providerError(response.status, name));
+  if (!response.ok) throw Object.assign(new Error(providerError(response.status, name)), { status: response.status });
   let result;
   try {
     result = await response.json();
@@ -167,7 +183,7 @@ async function send(url, {key, signal, payload, name = 'OpenRouter', headers, ti
     if (timeout.aborted) throw new Error(`${name} did not respond in time.`);
     throw new Error(`${name} returned an unreadable response.`);
   }
-  if (result?.error) throw new Error(providerError(result.error.code, name));
+  if (result?.error) throw Object.assign(new Error(providerError(result.error.code, name)), { status: result.error.code });
   return result;
 }
 
@@ -175,7 +191,25 @@ const openRouter = (path, options) => send(API + path, options);
 
 // Every provider speaks one of two formats. Only OpenRouter gets response_format and routing fields;
 // the prompts already ask for one JSON object and parseOutput accepts a fenced one.
-async function complete({key, model, messages, signal, maxTokens, probe = false, base, allowLength = false}) {
+// Output limits are ceilings, never targets: nothing unused is billed. Reasoning models spend hidden
+// thinking tokens from the same limit, and lyrics are long, so every stage asks for the largest
+// limit. A model that refuses that size is asked again with progressively smaller ones.
+const OUTPUT_CEILINGS = [64_000, 32_000, 16_000, 8_192];
+
+async function complete(options) {
+  if (options.allowLength || options.probe) return completeOnce(options);
+  const sizes = OUTPUT_CEILINGS.filter(size => size >= options.maxTokens);
+  for (let i = 0; i < sizes.length; i += 1) {
+    try {
+      return await completeOnce({ ...options, maxTokens: sizes[i] });
+    } catch (error) {
+      // 400: the model's own maximum is lower than the ask. Anything else is a real failure.
+      if (error.status !== 400 || i === sizes.length - 1) throw error;
+    }
+  }
+}
+
+async function completeOnce({key, model, messages, signal, maxTokens, probe = false, base, allowLength = false}) {
   const { provider, bare } = routeOf(model);
   const meta = PROVIDERS[provider];
   const name = meta.name;
@@ -194,18 +228,26 @@ async function complete({key, model, messages, signal, maxTokens, probe = false,
     truncated = result?.stop_reason === 'max_tokens';
   } else {
     const router = provider === 'openrouter';
-    result = await send(root + '/chat/completions', {
+    const post = (jsonMode) => send(root + '/chat/completions', {
       key, signal, name,
       timeoutMs: probe ? 25_000 : undefined,
       payload: {
         model: bare,
         messages,
-        ...(provider === 'gemini' ? { max_tokens: maxTokens } : router ? { max_tokens: maxTokens } : { max_completion_tokens: maxTokens }),
-        ...(router ? { response_format: { type: 'json_object' } } : {}),
+        ...(provider === 'gemini' || router ? { max_tokens: maxTokens } : { max_completion_tokens: maxTokens }),
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         stream: false,
         ...(router && probe ? { provider: { max_price: { prompt: 0, completion: 0, request: 0 } } } : {}),
       },
     });
+    try {
+      result = await post(router);
+    } catch (error) {
+      // Many OpenRouter models have no endpoint that supports JSON mode. The prompts already ask for
+      // one JSON object, so ask again without the setting rather than refuse the model.
+      if (!router || ![400, 404].includes(error.status)) throw error;
+      result = await post(false);
+    }
     const reply = result?.choices?.[0];
     if (reply?.error) throw new Error(providerError(reply.error.code, name));
     text = reply?.message?.content;
@@ -213,7 +255,7 @@ async function complete({key, model, messages, signal, maxTokens, probe = false,
   }
   if (truncated && !allowLength) {
     throw new Error(probe ? 'The model used up the short test budget before replying.'
-      : 'The model reached its output limit before finishing. Try a different model.');
+      : 'The model used its whole output limit before finishing, often on hidden reasoning. Try a model with less reasoning, or a non-reasoning version.');
   }
   if (!readText(text)) throw new Error('The model returned an empty response.');
   return text;
@@ -226,7 +268,7 @@ export async function testProvider({ model, key, base, signal }) {
     { role: 'user', content: 'Reply with OK.' },
   ];
   try {
-    await complete({ key, model, messages, signal, maxTokens: 64, base, allowLength: true });
+    await complete({ key, model, messages, signal, maxTokens: 1024, base, allowLength: true });
   } catch (error) {
     signal?.throwIfAborted();
     if (error.message.startsWith('Could not connect')) {
