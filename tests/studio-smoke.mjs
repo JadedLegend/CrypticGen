@@ -169,15 +169,18 @@ await page.click('details.first-draft summary');
 const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 assert.ok(overflow <= 0, 'horizontal overflow: ' + overflow);
 
-// RelayAI only: no OpenRouter key, default model on the relay route.
+// Relay AI only: pick the provider from the menu, no OpenRouter key, default model on the relay route.
 await page.reload();
 await page.click('#connection-trigger');
-assert.ok(await page.locator('#connection-models option[value="relayai/glm-5.3"]').count() === 1, 'relay models are offered');
-await page.fill('#connection-relay-key', 'relay-dummy');
-await page.fill('#connection-default-model', 'relayai/glm-5.3');
+await page.selectOption('#connection-provider', 'relayai');
+await page.fill('#connection-key', 'relay-dummy');
+assert.match(await page.locator('#connection-provider option[value="relayai"]').innerText(), /✓/);
+await page.selectOption('#connection-default-provider', 'relayai');
+assert.equal(await page.locator('#connection-models-relayai option[value="glm-5.3"]').count(), 1, 'relay models are offered');
+await page.fill('#connection-default-model', 'glm-5.3');
 await page.locator('#connection-default-model').dispatchEvent('change');
 await page.keyboard.press('Escape');
-assert.match(await page.locator('#connection-label').innerText(), /^RelayAI$/i);
+assert.match(await page.locator('#connection-label').innerText(), /^Relay AI$/i);
 mode.revision = 'revised';
 mode.routes = { relay: 0, router: 0 };
 await generate('relay check');
@@ -185,28 +188,39 @@ await done();
 assert.deepEqual(mode.routes, { relay: 5, router: 0 });
 assert.ok(mode.relayBodies.every(body => body.model === 'glm-5.3' && body.max_completion_tokens && !body.response_format));
 
-// Saving encrypts both keys under one passphrase; unlocking restores both, and a wrong one restores neither.
+// Test connection sends one small reply test to the selected provider.
 await page.click('#connection-trigger');
+mode.routes = { relay: 0, router: 0 };
+await page.click('[data-connection="check"]');
+await page.waitForFunction(() => /is connected/.test(document.querySelector('[data-connection="status"]').textContent));
+assert.equal(mode.routes.relay > 0 && mode.routes.router === 0, true);
+
+// Saving encrypts every provider key under one passphrase; unlocking restores all, and a wrong one restores none.
+await page.selectOption('#connection-provider', 'openrouter');
 await page.fill('#connection-key', 'or-dummy-key');
 await page.click('[data-connection="save"]');
 await page.fill('#connection-passphrase', 'correct horse battery');
 await page.click('[data-connection="confirm-passphrase"]');
 await page.waitForFunction(() => /Encrypted keys saved/.test(document.querySelector('[data-connection="status"]').textContent));
 const stored = await page.evaluate(() => Object.keys(localStorage).filter(key => key.includes('encrypted')));
-assert.equal(stored.length, 2);
-assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes('relay-dummy'));
+assert.deepEqual(stored, ['crypticgen.encrypted-keys.v2']);
+const dump = await page.evaluate(() => JSON.stringify(localStorage));
+assert.ok(!dump.includes('relay-dummy') && !dump.includes('or-dummy-key'));
 await page.reload();
 await page.click('#connection-trigger');
 await page.click('[data-connection="unlock"]');
 await page.fill('#connection-passphrase', 'wrong passphrase!!');
 await page.click('[data-connection="confirm-passphrase"]');
 await page.waitForFunction(() => /Couldn.t unlock/.test(document.querySelector('[data-connection="status"]').textContent));
-assert.equal(await page.inputValue('#connection-relay-key'), '');
+assert.match(await page.locator('#connection-label').innerText(), /^Connect a provider$/i);
 await page.fill('#connection-passphrase', 'correct horse battery');
 await page.click('[data-connection="confirm-passphrase"]');
 await page.waitForFunction(() => /unlocked/.test(document.querySelector('[data-connection="status"]').textContent));
+assert.match(await page.locator('#connection-label').innerText(), /Relay AI \+ OpenRouter|OpenRouter \+ Relay AI/i);
+await page.selectOption('#connection-provider', 'relayai');
+assert.equal(await page.inputValue('#connection-key'), 'relay-dummy');
+await page.selectOption('#connection-provider', 'openrouter');
 assert.equal(await page.inputValue('#connection-key'), 'or-dummy-key');
-assert.equal(await page.inputValue('#connection-relay-key'), 'relay-dummy');
 
 assert.deepEqual(errors, []);
 // Page fonts and the public model catalog are expected, and blocked; nothing else may leave localhost.

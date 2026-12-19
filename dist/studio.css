@@ -583,6 +583,16 @@ textarea::placeholder, input::placeholder { color: var(--ink-muted); opacity: 1;
 .connection-model-results strong { color: var(--paper); font-size: var(--size-micro); font-family: var(--font-data); }
 .connection-model-results [data-state='ready'] { color: var(--cyan); }
 .connection-model-results [data-state='warning'] { color: var(--amber); }
+.connection-keyrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.connection-field { display: grid; gap: 9px; }
+.connection-slot { display: grid; gap: 6px; }
+.connection-slot-name { font-size: var(--size-small); font-weight: 500; }
+.connection-slot-pair { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); gap: 6px; }
+.connection-slot select, .connection-section select { width: 100%; }
+.connection-section > .connection-slot { grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); }
+@media (max-width: 520px) {
+  .connection-slot-pair, .connection-section > .connection-slot { grid-template-columns: minmax(0, 1fr); }
+}
 .connection-passphrase, .connection-agent-models { display: grid; gap: 7px; padding-top: 6px; }
 .connection-overrides summary { padding-block: var(--space-3); cursor: pointer; }
 .noscript { margin: var(--space-5); color: var(--cyan); }

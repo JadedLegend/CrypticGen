@@ -1,5 +1,5 @@
 import { applyRevision, prepareRevision } from './revision.js';
-import { RELAY_CHAT_URL, bareRelayModel, isRelayModel } from './relay.js';
+import { PROVIDERS, cleanBase, routeOf } from './providers.js';
 import { chooseReferences, chooseSyndicateTension, chooseVoice, SYNDICATE_WORLD } from './references.js';
 
 const API = 'https://openrouter.ai/api/v1';
@@ -137,7 +137,7 @@ function providerError(status, name = 'OpenRouter') {
   return known[status] || `${name} returned an error (${status}).`;
 }
 
-async function send(url, {key, signal, payload, name = 'OpenRouter', timeoutMs = payload ? 120_000 : 15_000}) {
+async function send(url, {key, signal, payload, name = 'OpenRouter', headers, timeoutMs = payload ? 120_000 : 15_000}) {
   const timeout = AbortSignal.timeout(timeoutMs);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let response;
@@ -147,7 +147,7 @@ async function send(url, {key, signal, payload, name = 'OpenRouter', timeoutMs =
       credentials: 'omit',
       cache: 'no-store',
       headers: {
-        Authorization: 'Bearer ' + key,
+        ...(headers ?? { Authorization: 'Bearer ' + key }),
         ...(payload ? {'Content-Type': 'application/json'} : {}),
       },
       body: payload ? JSON.stringify(payload) : undefined,
@@ -173,37 +173,67 @@ async function send(url, {key, signal, payload, name = 'OpenRouter', timeoutMs =
 
 const openRouter = (path, options) => send(API + path, options);
 
-async function complete({key, model, messages, signal, maxTokens, probe = false}) {
-  const relay = isRelayModel(model);
-  const name = relay ? 'RelayAI' : 'OpenRouter';
-  const result = relay
-    // The relay gets the bare model name and no routing fields. The prompts already ask for one
-    // JSON object and parseOutput accepts a fenced one, so response_format is left out.
-    ? await send(RELAY_CHAT_URL, {
+// Every provider speaks one of two formats. Only OpenRouter gets response_format and routing fields;
+// the prompts already ask for one JSON object and parseOutput accepts a fenced one.
+async function complete({key, model, messages, signal, maxTokens, probe = false, base, allowLength = false}) {
+  const { provider, bare } = routeOf(model);
+  const meta = PROVIDERS[provider];
+  const name = meta.name;
+  const root = (base || meta.base).replace(/\/+$/, '');
+  let result;
+  let text;
+  let truncated;
+  if (meta.kind === 'anthropic') {
+    const [system, ...rest] = messages;
+    result = await send(root + '/messages', {
       key, signal, name,
-      payload: { model: bareRelayModel(model), messages, max_completion_tokens: maxTokens, stream: false },
-    })
-    : await openRouter('/chat/completions', {
-      key, signal,
+      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+      payload: { model: bare, max_tokens: maxTokens, system: system.content, messages: rest, stream: false },
+    });
+    text = (result?.content ?? []).map(part => part?.text ?? '').join('\n');
+    truncated = result?.stop_reason === 'max_tokens';
+  } else {
+    const router = provider === 'openrouter';
+    result = await send(root + '/chat/completions', {
+      key, signal, name,
       timeoutMs: probe ? 25_000 : undefined,
       payload: {
-        model,
+        model: bare,
         messages,
-        max_tokens: maxTokens,
-        response_format: { type: 'json_object' },
+        ...(provider === 'gemini' ? { max_tokens: maxTokens } : router ? { max_tokens: maxTokens } : { max_completion_tokens: maxTokens }),
+        ...(router ? { response_format: { type: 'json_object' } } : {}),
         stream: false,
-        ...(probe ? { provider: { max_price: { prompt: 0, completion: 0, request: 0 } } } : {}),
+        ...(router && probe ? { provider: { max_price: { prompt: 0, completion: 0, request: 0 } } } : {}),
       },
     });
-  const reply = result?.choices?.[0];
-  if (reply?.error) throw new Error(providerError(reply.error.code, name));
-  if (reply?.finish_reason === 'length') {
+    const reply = result?.choices?.[0];
+    if (reply?.error) throw new Error(providerError(reply.error.code, name));
+    text = reply?.message?.content;
+    truncated = reply?.finish_reason === 'length';
+  }
+  if (truncated && !allowLength) {
     throw new Error(probe ? 'The model used up the short test budget before replying.'
       : 'The model reached its output limit before finishing. Try a different model.');
   }
-  const content = reply?.message?.content;
-  if (!readText(content)) throw new Error('The model returned an empty response.');
-  return content;
+  if (!readText(text)) throw new Error('The model returned an empty response.');
+  return text;
+}
+
+// A tiny reply to confirm a key, model and browser access work together. Not used for generation.
+export async function testProvider({ model, key, base, signal }) {
+  const messages = [
+    { role: 'system', content: 'This is a connection test. Reply with the single word OK.' },
+    { role: 'user', content: 'Reply with OK.' },
+  ];
+  try {
+    await complete({ key, model, messages, signal, maxTokens: 64, base, allowLength: true });
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error.message.startsWith('Could not connect')) {
+      throw new Error(error.message.replace('. Check your connection and try again.', ', or it does not allow requests from a web page.'), { cause: error });
+    }
+    throw error;
+  }
 }
 
 export async function verifyKey(key, signal) {
@@ -390,7 +420,7 @@ const MR_E = [
 ].join(' ');
 
 export async function runTrack({
-  seed = '', steering = 'engine', controls = {}, models = {}, key, relayKey, previous,
+  seed = '', steering = 'engine', controls = {}, models = {}, key, relayKey, providers = {}, previous,
   lyricLength, signal, onStage = () => {}, request = complete,
 } = {}) {
   const userSeed = readText(seed, PROMPT_LIMIT);
@@ -399,20 +429,29 @@ export async function runTrack({
   }
   const engineMode = steering === 'engine';
   const mode = engineMode ? 'engine' : 'manual';
-  const credential = readText(key);
-  const relayCredential = readText(relayKey);
+  // providers: { relayai: { key }, custom: { key, base }, ... }. key and relayKey are the older shorthand.
+  const configs = { ...providers };
+  if (readText(key)) configs.openrouter = { ...configs.openrouter, key };
+  if (readText(relayKey)) configs.relayai = { ...configs.relayai, key: relayKey };
   const modelFor = Object.fromEntries(STAGES.map(({id, name}) => {
     const model = readText(models[id]) || readText(models.default);
     if (!model) throw new Error('Choose a model for ' + name + '.');
     return [id, model];
   }));
   // Each route needs its own key; a missing one stops the run before any request is sent.
-  const keyFor = model => isRelayModel(model) ? relayCredential : credential;
+  const configFor = model => {
+    const { provider } = routeOf(model);
+    const config = configs[provider] ?? {};
+    return { provider, key: readText(config.key), base: provider === 'custom' ? cleanBase(config.base) : '' };
+  };
   for (const { id, name } of STAGES) {
-    if (keyFor(modelFor[id])) continue;
-    throw new Error(isRelayModel(modelFor[id])
-      ? `Enter a RelayAI API key to use ${modelFor[id]} for ${name}.`
-      : 'Enter an OpenRouter API key.');
+    const { provider, key: providerKey, base } = configFor(modelFor[id]);
+    const label = PROVIDERS[provider].name;
+    if (!providerKey) {
+      throw new Error(provider === 'openrouter' ? 'Enter an OpenRouter API key.'
+        : `Enter a ${label} API key to use ${modelFor[id]} for ${name}.`);
+    }
+    if (provider === 'custom' && !base) throw new Error(`Enter an https address for ${label} to use ${modelFor[id]} for ${name}.`);
   }
   const locks = initialControls(lyricLength === undefined ? controls : { ...controls, lyric_length: lyricLength }, engineMode);
   const memory = {};
@@ -431,7 +470,8 @@ export async function runTrack({
       }) },
     ];
     const output = parseOutput(await request({
-      key: keyFor(modelFor[id]), model: modelFor[id], messages, signal, maxTokens, stage: requestId,
+      key: configFor(modelFor[id]).key, base: configFor(modelFor[id]).base || undefined,
+      model: modelFor[id], messages, signal, maxTokens, stage: requestId,
     }));
     signal?.throwIfAborted();
     return output;
