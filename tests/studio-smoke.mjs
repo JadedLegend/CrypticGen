@@ -22,7 +22,7 @@ const origin = 'http://127.0.0.1:' + server.address().port;
 
 const REVISED_LINE = 'I borrow the hush, the hush returns me thin';
 const FIRST_LINE = 'I borrow the quiet, the quiet lends me thin';
-const mode = { revision: 'revised', gate: null, providerCalls: 0, blocked: [] };
+const mode = { revision: 'revised', gate: null, providerCalls: 0, blocked: [], routes: { relay: 0, router: 0 }, relayBodies: [] };
 
 function reply(system) {
   const stage = system.includes('As Paradoxic') ? 'paradoxic'
@@ -46,8 +46,11 @@ await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin }
 await context.route('**/*', async route => {
   const url = new URL(route.request().url());
   if (url.origin === origin) return route.continue();
-  if (url.origin === 'https://openrouter.ai' && url.pathname === '/api/v1/chat/completions') {
+  const relay = url.href === 'https://ru.cheapvibecode.ru/v1/chat/completions';
+  if (relay || (url.origin === 'https://openrouter.ai' && url.pathname === '/api/v1/chat/completions')) {
     mode.providerCalls++;
+    (mode.routes[relay ? 'relay' : 'router'])++;
+    if (relay) mode.relayBodies.push(route.request().postDataJSON());
     const { messages } = route.request().postDataJSON();
     const { stage, content } = reply(messages[0].content);
     if (stage === 'revision' && mode.gate) await mode.gate;
@@ -66,7 +69,7 @@ page.on('pageerror', error => errors.push(error.message));
 await page.goto(origin + '/');
 
 // Disclosure and structure.
-assert.match(await page.locator('#request-notice').innerText(), /five OpenRouter requests/);
+assert.match(await page.locator('#request-notice').innerText(), /five requests/);
 assert.equal(await page.locator('#stages .stage').count(), 4);
 assert.equal(await page.locator('#agent-profiles .agent-profile').count(), 4);
 
@@ -165,6 +168,45 @@ await openNotes();
 await page.click('details.first-draft summary');
 const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 assert.ok(overflow <= 0, 'horizontal overflow: ' + overflow);
+
+// RelayAI only: no OpenRouter key, default model on the relay route.
+await page.reload();
+await page.click('#connection-trigger');
+assert.ok(await page.locator('#connection-models option[value="relayai/glm-5.3"]').count() === 1, 'relay models are offered');
+await page.fill('#connection-relay-key', 'relay-dummy');
+await page.fill('#connection-default-model', 'relayai/glm-5.3');
+await page.locator('#connection-default-model').dispatchEvent('change');
+await page.keyboard.press('Escape');
+assert.match(await page.locator('#connection-label').innerText(), /^RelayAI$/i);
+mode.revision = 'revised';
+mode.routes = { relay: 0, router: 0 };
+await generate('relay check');
+await done();
+assert.deepEqual(mode.routes, { relay: 5, router: 0 });
+assert.ok(mode.relayBodies.every(body => body.model === 'glm-5.3' && body.max_completion_tokens && !body.response_format));
+
+// Saving encrypts both keys under one passphrase; unlocking restores both, and a wrong one restores neither.
+await page.click('#connection-trigger');
+await page.fill('#connection-key', 'or-dummy-key');
+await page.click('[data-connection="save"]');
+await page.fill('#connection-passphrase', 'correct horse battery');
+await page.click('[data-connection="confirm-passphrase"]');
+await page.waitForFunction(() => /Encrypted keys saved/.test(document.querySelector('[data-connection="status"]').textContent));
+const stored = await page.evaluate(() => Object.keys(localStorage).filter(key => key.includes('encrypted')));
+assert.equal(stored.length, 2);
+assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes('relay-dummy'));
+await page.reload();
+await page.click('#connection-trigger');
+await page.click('[data-connection="unlock"]');
+await page.fill('#connection-passphrase', 'wrong passphrase!!');
+await page.click('[data-connection="confirm-passphrase"]');
+await page.waitForFunction(() => /Couldn.t unlock/.test(document.querySelector('[data-connection="status"]').textContent));
+assert.equal(await page.inputValue('#connection-relay-key'), '');
+await page.fill('#connection-passphrase', 'correct horse battery');
+await page.click('[data-connection="confirm-passphrase"]');
+await page.waitForFunction(() => /unlocked/.test(document.querySelector('[data-connection="status"]').textContent));
+assert.equal(await page.inputValue('#connection-key'), 'or-dummy-key');
+assert.equal(await page.inputValue('#connection-relay-key'), 'relay-dummy');
 
 assert.deepEqual(errors, []);
 // Page fonts and the public model catalog are expected, and blocked; nothing else may leave localhost.

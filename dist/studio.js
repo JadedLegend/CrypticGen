@@ -184,9 +184,9 @@ const connection = mountConnection({
   onChange(next) {
     connected = next.connected;
     $('#connection-trigger').dataset.connected = String(connected);
-    $('#connection-label').textContent = connected ? 'OpenRouter' : 'Connect OpenRouter';
+    $('#connection-label').textContent = connected ? next.providers.join(' + ') : 'Connect a provider';
     if (!currentRun && (!selected || !connected)) {
-      message(connected ? 'Ready to generate.' : 'Connect an OpenRouter key to start a run.');
+      message(connected ? 'Ready to generate.' : 'Connect an OpenRouter or RelayAI key to start a run.');
     }
   },
 });
@@ -226,8 +226,9 @@ form.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (currentRun) return;
   const key = connection.getKey();
-  if (!key) {
-    message('Add an OpenRouter key to generate a track.');
+  const relayKey = connection.getRelayKey();
+  if (!key && !relayKey) {
+    message('Add an OpenRouter or RelayAI key to generate a track.');
     connection.open();
     return;
   }
@@ -241,7 +242,7 @@ form.addEventListener('submit', async (event) => {
     const result = await runTrack({
       seed: seed.value.trim(),
       steering: steering.checked ? 'engine' : 'manual', controls: controls(),
-      models: connection.getModels(), key, previous: tracks.at(-1), signal, onStage: setStage,
+      models: connection.getModels(), key, relayKey, previous: tracks.at(-1), signal, onStage: setStage,
     });
     if (signal.aborted) return;
     const track = { ...result, id: crypto.randomUUID(), createdAt: new Date().toISOString() };

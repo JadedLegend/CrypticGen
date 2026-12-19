@@ -1,7 +1,9 @@
 import { isFreeModel, verifyFreeReply, verifyKey } from './engine.js';
+import { RELAY_MODELS, RELAY_PREFIX, bareRelayModel, isRelayModel } from './relay.js';
 
 const router = "https://openrouter.ai";
 const keyStorage = "crypticgen.encrypted-openrouter-key.v1";
+const relayKeyStorage = "crypticgen.encrypted-relayai-key.v1";
 const modelStorage = "crypticgen.openrouter-models.v1";
 const authorizationStorage = "crypticgen.openrouter-authorization.v1";
 const authMarker = "crypticgen_openrouter";
@@ -65,7 +67,14 @@ async function availableModels(key, signal) {
   }
 }
 
-async function checkModel(key, model, accountModels, signal) {
+async function checkModel(key, relayKey, model, accountModels, signal) {
+  if (isRelayModel(model)) {
+    if (!relayKey) return { state: "warning", text: "Add a RelayAI key to use this model." };
+    return RELAY_MODELS.includes(bareRelayModel(model))
+      ? { state: "info", text: "RelayAI model. Reply test skipped; requests use your RelayAI allowance." }
+      : { state: "warning", text: "Not in the known RelayAI list. It will be sent as typed." };
+  }
+  if (!key) return { state: "warning", text: "Add an OpenRouter key to use this model." };
   if (isFreeModel(model)) {
     await verifyFreeReply(key, model, signal);
     return { state: "ready", text: "Replied in a free chat test." };
@@ -103,7 +112,7 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
   root.innerHTML = `
     <div class="connection-content">
       <header class="connection-header">
-        <h2 id="connection-heading">OpenRouter connection</h2>
+        <h2 id="connection-heading">Provider connections</h2>
         <button type="button" class="connection-close" data-connection="close" aria-label="Close connection settings">×</button>
       </header>
       <div class="connection-section">
@@ -115,11 +124,11 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
         <input id="connection-key" data-connection="key" type="password" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="Paste your OpenRouter key" aria-describedby="connection-key-help">
         <div class="connection-actions">
           <button type="button" data-connection="check" aria-describedby="connection-check-help">Check connection</button>
-          <button type="button" data-connection="save">Save on this device</button>
-          <button type="button" data-connection="unlock" hidden>Unlock saved key</button>
-          <button type="button" data-connection="forget" hidden>Forget key</button>
+          <button type="button" data-connection="save">Save keys on this device</button>
+          <button type="button" data-connection="unlock" hidden>Unlock saved keys</button>
+          <button type="button" data-connection="forget" hidden>Forget keys</button>
         </div>
-        <p class="connection-help" id="connection-check-help">Checks your key and assigned models. Free reply tests can use part of your free request limit. Paid models get an endpoint check only.</p>
+        <p class="connection-help" id="connection-check-help">Checks your keys and assigned models. Free OpenRouter reply tests can use part of your free request limit. Paid and RelayAI models are not sent a test reply.</p>
         <div class="connection-passphrase" data-connection="passphrase-box" hidden>
           <label for="connection-passphrase" data-connection="passphrase-label">Passphrase</label>
           <input id="connection-passphrase" data-connection="passphrase" type="password" autocomplete="off" maxlength="256">
@@ -128,7 +137,10 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
             <button type="button" data-connection="cancel-passphrase">Cancel</button>
           </div>
         </div>
-        <p class="connection-help" id="connection-key-help">Your key goes directly to OpenRouter. It stays in this tab unless you save it with a passphrase.</p>
+        <p class="connection-help" id="connection-key-help">Each key goes directly to its own provider. Keys stay in this tab unless you save them with a passphrase.</p>
+        <label for="connection-relay-key">RelayAI API key <span class="muted">Optional</span></label>
+        <input id="connection-relay-key" data-connection="relay-key" type="password" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="Paste your RelayAI key" aria-describedby="connection-relay-help">
+        <p class="connection-help" id="connection-relay-help">Models named relayai/&lt;model&gt; are billed to your RelayAI allowance. Every other model uses OpenRouter and its key.</p>
         <p class="connection-status" data-connection="status" role="status"></p>
         <ul class="connection-model-results" data-connection="model-results" aria-label="Model check results" hidden></ul>
       </div>
@@ -136,7 +148,7 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
         <label for="connection-default-model">Default model</label>
         <input id="connection-default-model" data-connection="default-model" list="connection-models" maxlength="200" autocomplete="off" spellcheck="false" aria-describedby="connection-model-help">
         <datalist id="connection-models" data-connection="models"></datalist>
-        <p class="connection-help" id="connection-model-help">Search the OpenRouter catalog by name, or enter a model ID. A draft uses OpenRouter credits when your models charge for requests.</p>
+        <p class="connection-help" id="connection-model-help">Search the OpenRouter catalog or the relayai/ models by name, or enter a model ID. A draft uses credits on whichever provider each model belongs to.</p>
         <div class="connection-actions">
           <button type="button" data-connection="refresh">Refresh model list</button>
           <span class="connection-status" data-connection="catalog-status" role="status"></span>
@@ -151,6 +163,7 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
 
   const field = (name) => root.querySelector(`[data-connection="${name}"]`);
   const keyInput = field("key");
+  const relayInput = field("relay-key");
   const status = field("status");
   const catalogStatus = field("catalog-status");
   const modelResults = field("model-results");
@@ -161,6 +174,7 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
   const agentModels = new Map();
   const storedModels = readStorage("localStorage", modelStorage);
   let savedKey = readStorage("localStorage", keyStorage);
+  let savedRelayKey = readStorage("localStorage", relayKeyStorage);
   let savedKeyIsOpen = false;
   let verified = false;
   let loadedCatalog = false;
@@ -189,6 +203,22 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
   function getKey() {
     return keyInput.value.trim();
   }
+
+  function getRelayKey() {
+    return relayInput.value.trim();
+  }
+
+  const relayOptions = () => {
+    const options = document.createDocumentFragment();
+    for (const id of RELAY_MODELS) {
+      const option = document.createElement("option");
+      option.value = RELAY_PREFIX + id;
+      option.label = "RelayAI · " + id;
+      options.append(option);
+    }
+    return options;
+  };
+  catalog.replaceChildren(relayOptions());
 
   function modelSelections() {
     return {
@@ -222,10 +252,11 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
   }
 
   function updateKeyControls() {
-    const hasKey = Boolean(getKey());
-    const hasSavedKey = Boolean(validSavedKey(savedKey));
+    const hasKey = Boolean(getKey() || getRelayKey());
+    const hasSavedKey = Boolean(validSavedKey(savedKey) || validSavedKey(savedRelayKey));
     const busy = authorizationBusy || keyBusy;
     keyInput.disabled = busy;
+    relayInput.disabled = busy;
     field("save").disabled = busy || !hasKey || savedKeyIsOpen;
     field("unlock").disabled = busy;
     field("unlock").hidden = !hasSavedKey || savedKeyIsOpen;
@@ -233,7 +264,7 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
     field("forget").hidden = !hasKey && !hasSavedKey;
     field("authorize").disabled = busy;
     field("check").disabled = busy || !hasKey || Boolean(modelCheck);
-    onChange({ connected: hasKey, verified });
+    onChange({ connected: hasKey, verified, providers: [getKey() && "OpenRouter", getRelayKey() && "RelayAI"].filter(Boolean) });
   }
 
   function keyChanged({ accepted = false, fromSaved = false } = {}) {
@@ -280,27 +311,36 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
     field("cancel-passphrase").disabled = true;
     try {
       if (action === "save") {
-        const salt = crypto.getRandomValues(new Uint8Array(16));
-        const iv = crypto.getRandomValues(new Uint8Array(12));
-        const secret = await encryptionKey(passphrase, salt);
-        const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, secret, encoder.encode(getKey()));
-        const record = { salt: encode(salt), iv: encode(iv), data: encode(new Uint8Array(data)) };
-        localStorage.setItem(keyStorage, JSON.stringify(record));
-        savedKey = record;
+        const seal = async (plain) => {
+          const salt = crypto.getRandomValues(new Uint8Array(16));
+          const iv = crypto.getRandomValues(new Uint8Array(12));
+          const secret = await encryptionKey(passphrase, salt);
+          const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, secret, encoder.encode(plain));
+          return { salt: encode(salt), iv: encode(iv), data: encode(new Uint8Array(data)) };
+        };
+        // A key left blank keeps whatever was saved for it before.
+        if (getKey()) { savedKey = await seal(getKey()); localStorage.setItem(keyStorage, JSON.stringify(savedKey)); }
+        if (getRelayKey()) { savedRelayKey = await seal(getRelayKey()); localStorage.setItem(relayKeyStorage, JSON.stringify(savedRelayKey)); }
         savedKeyIsOpen = true;
-        status.textContent = "Encrypted key saved. Use your passphrase to unlock it next time.";
+        status.textContent = "Encrypted keys saved. Use your passphrase to unlock them next time.";
       } else {
-        const secret = await encryptionKey(passphrase, decode(savedKey.salt));
-        const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decode(savedKey.iv) }, secret, decode(savedKey.data));
-        keyInput.value = new TextDecoder().decode(data);
+        const open = async (record) => {
+          const secret = await encryptionKey(passphrase, decode(record.salt));
+          const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decode(record.iv) }, secret, decode(record.data));
+          return new TextDecoder().decode(data);
+        };
+        // The passphrase must open every saved record, so one wrong guess never half-unlocks.
+        const keys = [validSavedKey(savedKey) ? await open(savedKey) : "", validSavedKey(savedRelayKey) ? await open(savedRelayKey) : ""];
+        if (keys[0]) keyInput.value = keys[0];
+        if (keys[1]) relayInput.value = keys[1];
         keyChanged({ fromSaved: true });
-        status.textContent = "Saved key unlocked for this tab.";
+        status.textContent = "Saved keys unlocked for this tab.";
       }
       clearPassphrase();
     } catch {
       status.textContent = action === "save"
-        ? "Couldn’t save the key in this browser. You can keep using it in this tab."
-        : "Couldn’t unlock the saved key with that passphrase.";
+        ? "Couldn’t save the keys in this browser. You can keep using them in this tab."
+        : "Couldn’t unlock the saved keys with that passphrase.";
     } finally {
       keyBusy = false;
       field("confirm-passphrase").disabled = false;
@@ -330,9 +370,9 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
         options.append(option);
       }
       if (!ids.size) throw new Error("Catalog empty");
-      catalog.replaceChildren(options);
+      catalog.replaceChildren(relayOptions(), options);
       loadedCatalog = true;
-      catalogStatus.textContent = `${ids.size} models available`;
+      catalogStatus.textContent = `${ids.size} OpenRouter and ${RELAY_MODELS.length} RelayAI models available`;
     } catch {
       catalogStatus.textContent = loadedCatalog ? "Refresh failed. The previous list is available." : "The model list is unavailable. You can still enter a model ID.";
     } finally {
@@ -347,7 +387,8 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
 
   async function checkConnection() {
     const key = getKey();
-    if (!key || modelCheck) return;
+    const relayKey = getRelayKey();
+    if ((!key && !relayKey) || modelCheck) return;
     clearModelCheck();
     const check = new AbortController();
     modelCheck = check;
@@ -360,23 +401,25 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
       assignments.get(model).push(stage.name);
     }
     updateKeyControls();
-    status.textContent = "Checking your OpenRouter key…";
-    try {
-      await verifyKey(key, signal);
-      signal.throwIfAborted();
-    } catch (error) {
-      if (signal.aborted) return;
-      verified = false;
-      status.textContent = error.message;
-      modelCheck = undefined;
-      updateKeyControls();
-      return;
+    if (key) {
+      status.textContent = "Checking your OpenRouter key…";
+      try {
+        await verifyKey(key, signal);
+        signal.throwIfAborted();
+      } catch (error) {
+        if (signal.aborted) return;
+        verified = false;
+        status.textContent = error.message;
+        modelCheck = undefined;
+        updateKeyControls();
+        return;
+      }
     }
 
-    verified = true;
-    status.textContent = "Key accepted. Checking assigned models…";
+    verified = Boolean(key);
+    status.textContent = key ? "Key accepted. Checking assigned models…" : "Checking assigned models…";
     modelResults.hidden = false;
-    const accountModels = [...assignments.keys()].some(model => !isFreeModel(model))
+    const accountModels = key && [...assignments.keys()].some(model => !isFreeModel(model) && !isRelayModel(model))
       ? availableModels(key, signal) : Promise.resolve(null);
 
     const states = await Promise.all([...assignments].map(async ([model, agents]) => {
@@ -391,7 +434,7 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
       modelResults.append(row);
       let result;
       try {
-        result = await checkModel(key, model, accountModels, signal);
+        result = await checkModel(key, relayKey, model, accountModels, signal);
       } catch (error) {
         const text = error.name === "TimeoutError" ? "OpenRouter did not reply in time. Try checking again."
           : error.name === "TypeError" ? "Couldn’t reach OpenRouter from this browser." : error.message;
@@ -406,8 +449,8 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
     if (signal.aborted) return;
     const warnings = states.filter(state => state === "warning").length;
     status.textContent = warnings
-      ? `Key accepted. ${warnings} ${warnings === 1 ? "model needs" : "models need"} attention.`
-      : "Key accepted. Model checks complete.";
+      ? `${warnings} ${warnings === 1 ? "model needs" : "models need"} attention.`
+      : "Model checks complete.";
     modelCheck = undefined;
     updateKeyControls();
   }
@@ -493,11 +536,13 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
   trigger.addEventListener("click", open);
   field("close").addEventListener("click", () => root.close());
   root.addEventListener("close", clearPassphrase);
-  keyInput.addEventListener("input", () => {
-    clearPassphrase();
-    keyChanged();
-    status.textContent = getKey() ? "Key available for this tab." : "";
-  });
+  for (const input of [keyInput, relayInput]) {
+    input.addEventListener("input", () => {
+      clearPassphrase();
+      keyChanged();
+      status.textContent = getKey() || getRelayKey() ? "Key available for this tab." : "";
+    });
+  }
   field("check").addEventListener("click", checkConnection);
   field("authorize").addEventListener("click", authorize);
   field("refresh").addEventListener("click", loadCatalog);
@@ -513,19 +558,22 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
   });
   field("forget").addEventListener("click", () => {
     try {
-      if (savedKey) localStorage.removeItem(keyStorage);
+      localStorage.removeItem(keyStorage);
+      localStorage.removeItem(relayKeyStorage);
       savedKey = null;
+      savedRelayKey = null;
       keyInput.value = "";
+      relayInput.value = "";
       keyChanged();
       clearPassphrase();
-      status.textContent = "Key removed from this browser.";
+      status.textContent = "Keys removed from this browser.";
     } catch {
       status.textContent = "Couldn’t remove the saved key from this browser.";
     }
   });
 
-  if (validSavedKey(savedKey)) status.textContent = "Unlock your saved key or paste a key for this tab.";
+  if (validSavedKey(savedKey) || validSavedKey(savedRelayKey)) status.textContent = "Unlock your saved keys or paste a key for this tab.";
   updateKeyControls();
   void finishAuthorization();
-  return { open, getKey, getModels };
+  return { open, getKey, getRelayKey, getModels };
 }
