@@ -18,7 +18,7 @@ In the studio, **Connect OpenRouter** is where you supply a key and choose model
 
 ## Architecture and backend
 
-Sites serves the static files. The browser runs the interface, coordinates the four turns, and sends HTTPS requests directly to OpenRouter using the visitor’s key. OpenRouter routes each turn to its selected model. The project has no application server or database. The browser saves the draft and finished tracks locally, and the user takes the lyrics and style text into Suno.
+Cloudflare serves the static files. The browser runs the interface, coordinates the four turns, and sends HTTPS requests directly to OpenRouter using the visitor’s key. OpenRouter routes each turn to its selected model. The project has no application server or database. The browser saves the draft and finished tracks locally, and the user takes the lyrics and style text into Suno.
 
 | File | Responsibility |
 | --- | --- |
@@ -30,7 +30,8 @@ Sites serves the static files. The browser runs the interface, coordinates the f
 | [`tests/`](tests/) | Offline checks. Kept outside `dist/` so they are never served. |
 | [`dist/connection.js`](dist/connection.js) | Key entry and authorization, encrypted saving, model selection, and connection checks. |
 | [`dist/studio.css`](dist/studio.css), [`dist/brand.tokens.css`](dist/brand.tokens.css), [`dist/assets/`](dist/assets/) | Studio layout, shared brand tokens, and artwork from the supplied brand reference. |
-| [`.openai/hosting.json`](.openai/hosting.json) | Existing Sites project identity and the static directory it serves. |
+| [`wrangler.jsonc`](wrangler.jsonc) | Cloudflare Worker name, static asset directory, and preview support. |
+| [`.openai/hosting.json`](.openai/hosting.json) | Legacy Sites project identity, no longer used for deployment. |
 
 ## How a track is made
 
@@ -83,8 +84,9 @@ git diff --check
 
 For a generation change, call `runTrack` with a dummy key, a `models.default` value, and an injected `request` function that returns fixture replies for the five request IDs (`paradoxic`, `chrononaut`, `brayne_snax`, `revision`, `mr_e`). The stub receives `{ key, model, messages, signal, maxTokens, stage }`. Inspect the JSON context in `messages` to verify that manual locks, Paradoxic’s Auto choices, and the character budget reach the next turn. `onStage(id, state, detail)` exposes progress for a UI smoke test. Use mocked replies to exercise generation without spending OpenRouter credits.
 
-The GitHub remote is [JadedLegend/CrypticGen](https://github.com/JadedLegend/CrypticGen). Sites has a separate source repository for deployments.
+The GitHub remote is [JadedLegend/CrypticGen](https://github.com/JadedLegend/CrypticGen). The site is the Cloudflare Worker `crypticgen`, built by Workers Builds from that repository.
 
-1. Follow the installed **Sites** skill. Read `.openai/hosting.json`, look up the existing project, and confirm its current audience.
-2. Use the Sites source workflow to push the exact app source and package that commit’s `dist/` files. Keep the short-lived Sites credential and visitor OpenRouter keys out of source and logs.
-3. Save the version for that commit and archive, deploy it using the project’s current audience, and verify the live site. A public Sites release uses `save_site_version` followed by `deploy_site_version`.
+- **Config:** [`wrangler.jsonc`](wrangler.jsonc) serves `dist/` as static assets and has the empty `previews` block that `wrangler preview` requires. There is no build command; `dist/` is the source.
+- **Production:** a push to `main` runs `npx wrangler deploy`.
+- **Previews:** a push to any other branch runs `npx wrangler preview`. Without the `previews` block that build fails.
+- **Keys:** visitor OpenRouter keys stay in the browser. Keep Cloudflare tokens out of source and logs.
