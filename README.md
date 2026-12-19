@@ -28,7 +28,8 @@ Cloudflare serves the static files. The browser runs the interface, coordinates 
 | [`dist/references.js`](dist/references.js) | Syndicate canon, unseeded story tensions, the voice brief and original voice examples, and selection of optional writing techniques. |
 | [`dist/revision.js`](dist/revision.js) | Numbered draft lines, protected lines, and all-or-nothing application of Brayne’s line edits. |
 | [`tests/`](tests/) | Offline checks. Kept outside `dist/` so they are never served. |
-| [`dist/connection.js`](dist/connection.js) | Key entry and authorization, encrypted saving, model selection, and connection checks. |
+| [`dist/connection.js`](dist/connection.js) | The provider dialog: a provider menu with a check on providers that have a key, one key field, per-agent provider and model pickers, OpenRouter authorization, one encrypted save for every key, and connection tests. |
+| [`dist/providers.js`](dist/providers.js) | The provider list (Relay AI, OpenRouter, Google Gemini, Claude, any OpenAI-compatible service), route prefixes, known Relay AI models, and custom-address validation. |
 | [`dist/studio.css`](dist/studio.css), [`dist/brand.tokens.css`](dist/brand.tokens.css), [`dist/assets/`](dist/assets/) | Studio layout, shared brand tokens, and artwork from the supplied brand reference. |
 | [`wrangler.jsonc`](wrangler.jsonc) | Cloudflare Worker name, static asset directory, and preview support. |
 | [`.openai/hosting.json`](.openai/hosting.json) | Legacy Sites project identity, no longer used for deployment. |
@@ -49,6 +50,10 @@ Cloudflare serves the static files. The browser runs the interface, coordinates 
 
 The four roles share one orchestrator. For continuity, each stage can receive its own short wake note from the most recent completed track. Paradoxic also sees the previous title and concept to help vary the next track. A failed turn stops the run and identifies the agent and model in the error.
 
+### Providers
+
+A model ID picks the provider, and the dialog adds the prefix for you. Choose a provider from the menu beside each model: **Relay AI** (`relayai/`, the OpenAI-compatible relay at `ru.cheapvibecode.ru`, with its known models offered), **OpenRouter** (IDs as written), **Google Gemini** (`gemini/`), **Claude** (`claude/`, Anthropic's API with its browser-access header, so it needs an API key, not a chat subscription), or **Other (OpenAI-compatible)** (`custom/`, for services such as Groq, with an https address you enter; plain http is accepted only for localhost). Every agent can use a different provider, so one track can mix routes. Each provider needs its own key, and a missing key or address stops the run before any request is sent. Only OpenRouter requests carry `response_format` and routing fields; the others send the bare model name, the prompts ask for one JSON object, and a fenced reply is still read. **Test connection** sends one tiny reply request to the selected provider (OpenRouter free models can use part of the free request limit). Services that block browser requests report that in the test. Usage is billed by each provider, so the studio cannot show non-OpenRouter cost. Keys go only to their own provider.
+
 ### Controls and creative direction
 
 - The prompt takes up to **5,000 characters** and reaches all four turns. A supplied brief governs the song’s subject and setting. A blank brief starts from one of six Syndicate tensions and skips the previous tension when that history is available.
@@ -62,7 +67,7 @@ The four roles share one orchestrator. For continuity, each stage can receive it
 
 - **Keys** can be pasted or obtained through OpenRouter authorization with PKCE. A key stays in the current tab by default. **Save on this device** encrypts it with a passphrase before saving to local storage. A saved key must be unlocked in a new tab or after reload. The OAuth verifier and state live in same-tab session storage during the exchange.
 - **Check connection** verifies the key and checks each distinct model assigned to the agents. `openrouter/free` and `:free` selections get a small JSON reply probe with zero price caps. Other selections get an endpoint lookup and, when available, a check against the account’s model list. `openrouter/auto` is checked against the model list because it selects a route at generation time. Full generations use the selected models and may spend credits on the visitor’s OpenRouter account.
-- **History** and draft settings are scoped to the browser and site origin. `crypticgen.draft.v1` holds the prompt and controls, `crypticgen.track.v1.<id>` holds each completed session, and `crypticgen.openrouter-models.v1` holds model preferences. Localhost and the live site have separate storage. The text export contains the title, style, and lyrics.
+- **History** and draft settings are scoped to the browser and site origin. `crypticgen.draft.v1` holds the prompt and controls, `crypticgen.track.v1.<id>` holds each completed session, `crypticgen.openrouter-models.v1` holds model preferences, and the optional encrypted keys are in `crypticgen.encrypted-keys.v2` (one passphrase for all providers; an older `crypticgen.encrypted-openrouter-key.v1` record still unlocks and is replaced on the next save). Localhost and the live site have separate storage. The text export contains the title, style, and lyrics.
 - **Compatibility** matters when changing controls. Drafts from before the lyrics-length Auto switch can have `draft.lyricLength`. `studio.js` restores that as a lock when `controls.lyric_length` is absent. An explicit `null` in the newer field preserves Auto.
 
 ## Validate and deploy changes
@@ -80,7 +85,7 @@ node --check dist/studio.js
 git diff --check
 ```
 
-`node --test` runs the engine and revision checks. `tests/studio-smoke.mjs` serves `dist/` on localhost with Playwright, intercepts every provider call, and blocks other network. These prove ordering, routing, guards, fallbacks and UI states; they cannot show whether the writing is better. Judge that by listening, comparing first and final verses on a comic premise, a quiet personal one, and a single verse without a chorus.
+`node --test` runs the engine, revision and provider-route checks. `tests/studio-smoke.mjs` serves `dist/` on localhost with Playwright, intercepts every provider call, and blocks other network. These prove ordering, routing, guards, fallbacks and UI states; they cannot show whether the writing is better. Judge that by listening, comparing first and final verses on a comic premise, a quiet personal one, and a single verse without a chorus.
 
 For a generation change, call `runTrack` with a dummy key, a `models.default` value, and an injected `request` function that returns fixture replies for the five request IDs (`paradoxic`, `chrononaut`, `brayne_snax`, `revision`, `mr_e`). The stub receives `{ key, model, messages, signal, maxTokens, stage }`. Inspect the JSON context in `messages` to verify that manual locks, Paradoxic’s Auto choices, and the character budget reach the next turn. `onStage(id, state, detail)` exposes progress for a UI smoke test. Use mocked replies to exercise generation without spending OpenRouter credits.
 

@@ -1,7 +1,9 @@
-import { isFreeModel, verifyFreeReply, verifyKey } from './engine.js';
+import { isFreeModel, testProvider, verifyFreeReply, verifyKey } from "./engine.js";
+import { PROVIDERS, PROVIDER_ORDER, cleanBase, composeModel, routeOf } from "./providers.js";
 
 const router = "https://openrouter.ai";
-const keyStorage = "crypticgen.encrypted-openrouter-key.v1";
+const keysStorage = "crypticgen.encrypted-keys.v2";
+const legacyKeyStorage = "crypticgen.encrypted-openrouter-key.v1";
 const modelStorage = "crypticgen.openrouter-models.v1";
 const authorizationStorage = "crypticgen.openrouter-authorization.v1";
 const authMarker = "crypticgen_openrouter";
@@ -46,7 +48,13 @@ async function encryptionKey(passphrase, salt) {
 function validSavedKey(value) {
   return value && typeof value.salt === "string" && value.salt.length === 22
     && typeof value.iv === "string" && value.iv.length === 16
-    && typeof value.data === "string" && value.data.length >= 22 && value.data.length < 6_000;
+    && typeof value.data === "string" && value.data.length >= 22 && value.data.length < 12_000;
+}
+
+async function openRecord(record, passphrase) {
+  const secret = await encryptionKey(passphrase, decode(record.salt));
+  const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decode(record.iv) }, secret, decode(record.data));
+  return new TextDecoder().decode(data);
 }
 
 function cleanModel(value) {
@@ -65,7 +73,8 @@ async function availableModels(key, signal) {
   }
 }
 
-async function checkModel(key, model, accountModels, signal) {
+// OpenRouter models get a catalog-aware check; every other provider gets a tiny real reply.
+async function checkOpenRouterModel(key, model, accountModels, signal) {
   if (isFreeModel(model)) {
     await verifyFreeReply(key, model, signal);
     return { state: "ready", text: "Replied in a free chat test." };
@@ -97,29 +106,48 @@ async function checkModel(key, model, accountModels, signal) {
   return { state: "info", text: "Chat endpoint listed. Paid reply test skipped." };
 }
 
+const options = (values, label = (value) => value) => values.map((value) => {
+  const option = document.createElement("option");
+  option.value = value;
+  option.textContent = label(value);
+  return option;
+});
+
 export function mountConnection({ root, trigger, onChange, stages, defaultModel }) {
   root.classList.add("connection-dialog");
   root.setAttribute("aria-labelledby", "connection-heading");
   root.innerHTML = `
     <div class="connection-content">
       <header class="connection-header">
-        <h2 id="connection-heading">OpenRouter connection</h2>
+        <h2 id="connection-heading">Connect AI providers</h2>
         <button type="button" class="connection-close" data-connection="close" aria-label="Close connection settings">×</button>
       </header>
       <div class="connection-section">
-        <div class="connection-actions">
-          <button type="button" class="connection-authorize" data-connection="authorize">Connect with OpenRouter ↗</button>
-          <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">Manage keys ↗</a>
+        <p class="connection-help">Each key goes only to its own provider. Connect as many as you like, then choose a provider for each agent below.</p>
+        <label for="connection-provider">Provider</label>
+        <select id="connection-provider" data-connection="provider"></select>
+        <p class="connection-help" data-connection="provider-note"></p>
+        <div class="connection-field" data-connection="base-box" hidden>
+          <label for="connection-base">Service address</label>
+          <input id="connection-base" data-connection="base" type="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1">
         </div>
-        <label for="connection-key">OpenRouter API key</label>
-        <input id="connection-key" data-connection="key" type="password" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="Paste your OpenRouter key" aria-describedby="connection-key-help">
-        <div class="connection-actions">
-          <button type="button" data-connection="check" aria-describedby="connection-check-help">Check connection</button>
-          <button type="button" data-connection="save">Save on this device</button>
-          <button type="button" data-connection="unlock" hidden>Unlock saved key</button>
-          <button type="button" data-connection="forget" hidden>Forget key</button>
+        <label for="connection-key">API key</label>
+        <div class="connection-keyrow">
+          <input id="connection-key" data-connection="key" type="password" maxlength="1024" autocomplete="off" spellcheck="false" aria-describedby="connection-key-help">
+          <button type="button" data-connection="show" aria-pressed="false">Show</button>
         </div>
-        <p class="connection-help" id="connection-check-help">Checks your key and assigned models. Free reply tests can use part of your free request limit. Paid models get an endpoint check only.</p>
+        <div class="connection-actions">
+          <button type="button" class="connection-authorize" data-connection="authorize" hidden>Connect with OpenRouter ↗</button>
+          <a data-connection="key-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Get a key ↗</a>
+        </div>
+        <div class="connection-actions">
+          <button type="button" data-connection="check" aria-describedby="connection-check-help">Test connection</button>
+          <button type="button" data-connection="save">Save keys on this device</button>
+          <button type="button" data-connection="unlock" hidden>Unlock saved keys</button>
+          <button type="button" data-connection="remove" hidden>Remove key</button>
+          <button type="button" data-connection="forget" hidden>Forget saved keys</button>
+        </div>
+        <p class="connection-help" id="connection-check-help">Sends a very small reply test to this provider using one of the models you chose below. OpenRouter free models can use part of your free request limit.</p>
         <div class="connection-passphrase" data-connection="passphrase-box" hidden>
           <label for="connection-passphrase" data-connection="passphrase-label">Passphrase</label>
           <input id="connection-passphrase" data-connection="passphrase" type="password" autocomplete="off" maxlength="256">
@@ -128,39 +156,46 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
             <button type="button" data-connection="cancel-passphrase">Cancel</button>
           </div>
         </div>
-        <p class="connection-help" id="connection-key-help">Your key goes directly to OpenRouter. It stays in this tab unless you save it with a passphrase.</p>
+        <p class="connection-help" id="connection-key-help">Keys stay in this tab unless you save them with a passphrase. One passphrase protects every key you save.</p>
         <p class="connection-status" data-connection="status" role="status"></p>
-        <ul class="connection-model-results" data-connection="model-results" aria-label="Model check results" hidden></ul>
+        <ul class="connection-model-results" data-connection="model-results" aria-label="Test results" hidden></ul>
       </div>
       <div class="connection-section">
-        <label for="connection-default-model">Default model</label>
-        <input id="connection-default-model" data-connection="default-model" list="connection-models" maxlength="200" autocomplete="off" spellcheck="false" aria-describedby="connection-model-help">
-        <datalist id="connection-models" data-connection="models"></datalist>
-        <p class="connection-help" id="connection-model-help">Search the OpenRouter catalog by name, or enter a model ID. A draft uses OpenRouter credits when your models charge for requests.</p>
+        <label for="connection-default-provider">Default model</label>
+        <div class="connection-slot" data-connection="default-slot">
+          <select id="connection-default-provider" data-connection="default-provider" aria-label="Default model provider"></select>
+          <input id="connection-default-model" data-connection="default-model" maxlength="200" autocomplete="off" spellcheck="false" aria-label="Default model" aria-describedby="connection-model-help">
+        </div>
+        <p class="connection-help" id="connection-model-help">Pick from the list or type a model name. A draft uses credits on whichever provider each model belongs to.</p>
         <div class="connection-actions">
-          <button type="button" data-connection="refresh">Refresh model list</button>
+          <button type="button" data-connection="refresh">Refresh OpenRouter models</button>
           <span class="connection-status" data-connection="catalog-status" role="status"></span>
         </div>
         <details class="connection-overrides">
           <summary>Models by agent</summary>
-          <p class="connection-help">Leave an agent blank to use the default model.</p>
+          <p class="connection-help">An agent set to the default provider with a blank model uses the default model.</p>
           <div class="connection-agent-models" data-connection="agent-models"></div>
         </details>
       </div>
+      <div data-connection="lists" hidden></div>
     </div>`;
 
   const field = (name) => root.querySelector(`[data-connection="${name}"]`);
+  const providerSelect = field("provider");
   const keyInput = field("key");
+  const baseInput = field("base");
   const status = field("status");
   const catalogStatus = field("catalog-status");
   const modelResults = field("model-results");
-  const defaultInput = field("default-model");
   const passphraseBox = field("passphrase-box");
   const passphraseInput = field("passphrase");
-  const catalog = field("models");
-  const agentModels = new Map();
+  const slots = new Map();
+  const keys = Object.fromEntries(PROVIDER_ORDER.map((id) => [id, ""]));
   const storedModels = readStorage("localStorage", modelStorage);
-  let savedKey = readStorage("localStorage", keyStorage);
+  let savedRecord = readStorage("localStorage", keysStorage);
+  let legacyRecord = readStorage("localStorage", legacyKeyStorage);
+  let current = "openrouter";
+  let customBase = "";
   let savedKeyIsOpen = false;
   let verified = false;
   let loadedCatalog = false;
@@ -169,71 +204,182 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
   let keyBusy = false;
   let authorizationBusy = false;
 
-  defaultInput.value = cleanModel(storedModels?.default) || defaultModel;
-  for (const stage of stages) {
-    const label = document.createElement("label");
-    const input = document.createElement("input");
-    const name = document.createElement("span");
-    name.textContent = stage.name;
-    input.setAttribute("list", catalog.id);
-    input.autocomplete = "off";
-    input.spellcheck = false;
-    input.maxLength = 200;
-    input.placeholder = "Use default model";
-    input.value = cleanModel(storedModels?.[stage.id]);
-    label.append(name, input);
-    field("agent-models").append(label);
-    agentModels.set(stage.id, input);
+  // One suggestion list per provider; the model box points at the list for its provider.
+  for (const id of PROVIDER_ORDER) {
+    const list = document.createElement("datalist");
+    list.id = `connection-models-${id}`;
+    list.append(...options(PROVIDERS[id].models));
+    field("lists").append(list);
   }
 
-  function getKey() {
-    return keyInput.value.trim();
+  function slotValue({ provider, input }) {
+    if (provider.value === "default") return "";
+    const bare = cleanModel(input.value);
+    return bare ? composeModel(provider.value, bare) : "";
   }
 
   function modelSelections() {
     return {
-      default: cleanModel(defaultInput.value) || defaultModel,
-      ...Object.fromEntries([...agentModels].map(([id, input]) => [id, cleanModel(input.value)])),
+      default: slotValue(slots.get("default")) || defaultModel,
+      ...Object.fromEntries(stages.map(({ id }) => [id, slotValue(slots.get(id))])),
     };
   }
 
   function getModels() {
     const selections = modelSelections();
-    for (const id of agentModels.keys()) selections[id] ||= selections.default;
+    for (const { id } of stages) selections[id] ||= selections.default;
     return selections;
   }
 
-  for (const input of [defaultInput, ...agentModels.values()]) {
-    input.addEventListener("input", () => {
-      if (!modelResults.hidden || modelCheck) {
-        clearModelCheck();
-        status.textContent = "Model settings changed. Check the connection again to see results.";
-        updateKeyControls();
-      }
+  function persistModels() {
+    try {
+      localStorage.setItem(modelStorage, JSON.stringify(modelSelections()));
+    } catch {
+      catalogStatus.textContent = "This browser can use your models for this tab.";
+    }
+  }
+
+  function pointSlot(slot) {
+    const id = slot.provider.value;
+    slot.input.hidden = id === "default";
+    slot.input.setAttribute("list", `connection-models-${id}`);
+    slot.input.placeholder = id === "default" ? "" : PROVIDERS[id]?.modelHint ?? "";
+  }
+
+  function buildSlot(id, name, stored, isDefault) {
+    const wrap = isDefault ? field("default-slot") : document.createElement("div");
+    const provider = isDefault ? field("default-provider") : document.createElement("select");
+    const input = isDefault ? field("default-model") : document.createElement("input");
+    const route = routeOf(stored);
+    provider.replaceChildren(
+      ...(isDefault ? [] : options(["default"], () => "Same as default")),
+      ...options(PROVIDER_ORDER, (value) => PROVIDERS[value].name),
+    );
+    provider.value = stored ? route.provider : isDefault ? "openrouter" : "default";
+    input.value = stored ? route.bare : isDefault ? defaultModel : "";
+    if (!isDefault) {
+      wrap.className = "connection-slot";
+      provider.setAttribute("aria-label", `${name} provider`);
+      input.maxLength = 200;
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.setAttribute("aria-label", `${name} model`);
+      const label = document.createElement("span");
+      label.className = "connection-slot-name";
+      label.textContent = name;
+      const group = document.createElement("div");
+      group.className = "connection-slot-pair";
+      group.append(provider, input);
+      wrap.append(label, group);
+      field("agent-models").append(wrap);
+    }
+    const slot = { provider, input };
+    slots.set(id, slot);
+    pointSlot(slot);
+    provider.addEventListener("change", () => {
+      pointSlot(slot);
+      const value = provider.value;
+      input.value = value === "default" ? "" : PROVIDERS[value].models[0] ?? "";
+      clearResults("Model settings changed. Test the connection again to see results.");
+      persistModels();
     });
+    input.addEventListener("input", () => clearResults("Model settings changed. Test the connection again to see results."));
     input.addEventListener("change", () => {
-      input.value = cleanModel(input.value) || (input === defaultInput ? defaultModel : "");
-      try {
-        localStorage.setItem(modelStorage, JSON.stringify(modelSelections()));
-      } catch {
-        catalogStatus.textContent = "This browser can use your models for this tab.";
-      }
+      input.value = cleanModel(input.value) || (isDefault ? PROVIDERS[provider.value].models[0] ?? "" : "");
+      persistModels();
     });
   }
 
+  buildSlot("default", "Default", cleanModel(storedModels?.default) || defaultModel, true);
+  for (const stage of stages) buildSlot(stage.id, stage.name, cleanModel(storedModels?.[stage.id]), false);
+  current = routeOf(getModels().default).provider;
+
+  function clearResults(message) {
+    if (!modelResults.hidden || modelCheck) {
+      clearModelCheck();
+      status.textContent = message;
+      updateKeyControls();
+    }
+  }
+
+  function getKey() {
+    return keys.openrouter;
+  }
+
+  function getProviders() {
+    return Object.fromEntries(PROVIDER_ORDER.filter((id) => keys[id])
+      .map((id) => [id, id === "custom" ? { key: keys[id], base: cleanBase(customBase) } : { key: keys[id] }]));
+  }
+
+  function storeCurrent() {
+    keys[current] = keyInput.value.trim();
+    if (current === "custom") customBase = baseInput.value.trim();
+  }
+
+  function renderProvider() {
+    const meta = PROVIDERS[current];
+    providerSelect.replaceChildren(...PROVIDER_ORDER.map((id) => {
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = PROVIDERS[id].name + (keys[id] ? " ✓" : "");
+      return option;
+    }));
+    providerSelect.value = current;
+    field("provider-note").textContent = meta.note;
+    keyInput.placeholder = meta.keyHint;
+    keyInput.value = keys[current];
+    field("base-box").hidden = current !== "custom";
+    baseInput.value = customBase;
+    const link = field("key-link");
+    link.hidden = !meta.keyUrl;
+    if (meta.keyUrl) link.href = meta.keyUrl;
+    field("authorize").hidden = current !== "openrouter";
+  }
+
+  providerSelect.addEventListener("change", () => {
+    storeCurrent();
+    current = providerSelect.value;
+    clearPassphrase();
+    clearModelCheck();
+    status.textContent = "";
+    renderProvider();
+    updateKeyControls();
+  });
+
+  field("show").addEventListener("click", () => {
+    const show = keyInput.type === "password";
+    keyInput.type = show ? "text" : "password";
+    field("show").textContent = show ? "Hide" : "Show";
+    field("show").setAttribute("aria-pressed", String(show));
+  });
+
   function updateKeyControls() {
-    const hasKey = Boolean(getKey());
-    const hasSavedKey = Boolean(validSavedKey(savedKey));
+    const typed = keyInput.value.trim();
+    const anyKey = Boolean(typed || PROVIDER_ORDER.some((id) => id !== current && keys[id]));
+    const hasSaved = Boolean(validSavedKey(savedRecord) || validSavedKey(legacyRecord));
     const busy = authorizationBusy || keyBusy;
     keyInput.disabled = busy;
-    field("save").disabled = busy || !hasKey || savedKeyIsOpen;
+    baseInput.disabled = busy;
+    providerSelect.disabled = busy;
+    field("save").disabled = busy || !anyKey || savedKeyIsOpen;
     field("unlock").disabled = busy;
-    field("unlock").hidden = !hasSavedKey || savedKeyIsOpen;
+    field("unlock").hidden = !hasSaved || savedKeyIsOpen;
+    field("remove").hidden = !typed;
+    field("remove").disabled = busy;
+    field("forget").hidden = !hasSaved;
     field("forget").disabled = busy;
-    field("forget").hidden = !hasKey && !hasSavedKey;
     field("authorize").disabled = busy;
-    field("check").disabled = busy || !hasKey || Boolean(modelCheck);
-    onChange({ connected: hasKey, verified });
+    field("check").disabled = busy || !typed || Boolean(modelCheck);
+    for (const option of providerSelect.options) {
+      const id = option.value;
+      const has = id === current ? Boolean(typed) : Boolean(keys[id]);
+      option.textContent = PROVIDERS[id].name + (has ? " ✓" : "");
+    }
+    storeCurrent();
+    onChange({
+      connected: PROVIDER_ORDER.some((id) => keys[id]), verified,
+      providers: PROVIDER_ORDER.filter((id) => keys[id]).map((id) => PROVIDERS[id].name),
+    });
   }
 
   function keyChanged({ accepted = false, fromSaved = false } = {}) {
@@ -260,8 +406,8 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
     passphraseAction = action;
     passphraseInput.value = "";
     field("passphrase-label").textContent = action === "save"
-      ? "Set a passphrase of at least 10 characters" : "Saved key passphrase";
-    field("confirm-passphrase").textContent = action === "save" ? "Save encrypted key" : "Unlock key";
+      ? "Set a passphrase of at least 10 characters" : "Saved keys passphrase";
+    field("confirm-passphrase").textContent = action === "save" ? "Save encrypted keys" : "Unlock keys";
     passphraseBox.hidden = false;
     passphraseInput.focus();
   }
@@ -271,7 +417,7 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
     const passphrase = passphraseInput.value;
     if (!action || keyBusy) return;
     if (!passphrase || (action === "save" && passphrase.length < 10)) {
-      status.textContent = action === "save" ? "Use at least 10 characters for your passphrase." : "Enter your saved key passphrase.";
+      status.textContent = action === "save" ? "Use at least 10 characters for your passphrase." : "Enter your saved keys passphrase.";
       return;
     }
     keyBusy = true;
@@ -280,27 +426,37 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
     field("cancel-passphrase").disabled = true;
     try {
       if (action === "save") {
+        storeCurrent();
         const salt = crypto.getRandomValues(new Uint8Array(16));
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const secret = await encryptionKey(passphrase, salt);
-        const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, secret, encoder.encode(getKey()));
+        const plain = JSON.stringify({ keys: Object.fromEntries(PROVIDER_ORDER.filter((id) => keys[id]).map((id) => [id, keys[id]])), customBase });
+        const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, secret, encoder.encode(plain));
         const record = { salt: encode(salt), iv: encode(iv), data: encode(new Uint8Array(data)) };
-        localStorage.setItem(keyStorage, JSON.stringify(record));
-        savedKey = record;
+        localStorage.setItem(keysStorage, JSON.stringify(record));
+        localStorage.removeItem(legacyKeyStorage);
+        savedRecord = record;
+        legacyRecord = null;
         savedKeyIsOpen = true;
-        status.textContent = "Encrypted key saved. Use your passphrase to unlock it next time.";
+        status.textContent = "Encrypted keys saved. Use your passphrase to unlock them next time.";
       } else {
-        const secret = await encryptionKey(passphrase, decode(savedKey.salt));
-        const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decode(savedKey.iv) }, secret, decode(savedKey.data));
-        keyInput.value = new TextDecoder().decode(data);
+        // A saved record from before several providers existed held only the OpenRouter key.
+        if (validSavedKey(savedRecord)) {
+          const saved = JSON.parse(await openRecord(savedRecord, passphrase));
+          for (const id of PROVIDER_ORDER) if (typeof saved.keys?.[id] === "string") keys[id] = saved.keys[id];
+          if (typeof saved.customBase === "string") customBase = saved.customBase;
+        } else {
+          keys.openrouter = await openRecord(legacyRecord, passphrase);
+        }
+        renderProvider();
         keyChanged({ fromSaved: true });
-        status.textContent = "Saved key unlocked for this tab.";
+        status.textContent = "Saved keys unlocked for this tab.";
       }
       clearPassphrase();
     } catch {
       status.textContent = action === "save"
-        ? "Couldn’t save the key in this browser. You can keep using it in this tab."
-        : "Couldn’t unlock the saved key with that passphrase.";
+        ? "Couldn’t save the keys in this browser. You can keep using them in this tab."
+        : "Couldn’t unlock the saved keys with that passphrase.";
     } finally {
       keyBusy = false;
       field("confirm-passphrase").disabled = false;
@@ -318,23 +474,17 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
       const response = await request("models");
       if (!response.ok) throw new Error("Catalog unavailable");
       const { data } = await response.json();
-      const options = document.createDocumentFragment();
-      const ids = new Set();
+      const ids = new Set(PROVIDERS.openrouter.models);
       for (const model of data) {
         const id = cleanModel(model.id);
-        if (!id || ids.has(id)) continue;
-        ids.add(id);
-        const option = document.createElement("option");
-        option.value = id;
-        if (typeof model.name === "string") option.label = model.name;
-        options.append(option);
+        if (id) ids.add(id);
       }
-      if (!ids.size) throw new Error("Catalog empty");
-      catalog.replaceChildren(options);
+      if (ids.size <= PROVIDERS.openrouter.models.length) throw new Error("Catalog empty");
+      document.getElementById("connection-models-openrouter")?.replaceChildren(...options([...ids]));
       loadedCatalog = true;
-      catalogStatus.textContent = `${ids.size} models available`;
+      catalogStatus.textContent = `${ids.size} OpenRouter models available`;
     } catch {
-      catalogStatus.textContent = loadedCatalog ? "Refresh failed. The previous list is available." : "The model list is unavailable. You can still enter a model ID.";
+      catalogStatus.textContent = loadedCatalog ? "Refresh failed. The previous list is available." : "The OpenRouter list is unavailable. You can still enter a model ID.";
     } finally {
       refresh.disabled = false;
     }
@@ -345,56 +495,80 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
     if (!loadedCatalog) void loadCatalog();
   }
 
+  function addResult(title, detail) {
+    const row = document.createElement("li");
+    const name = document.createElement("strong");
+    const where = document.createElement("span");
+    const outcome = document.createElement("span");
+    name.textContent = title;
+    where.textContent = detail;
+    outcome.textContent = "Checking…";
+    row.append(name, where, outcome);
+    modelResults.append(row);
+    return outcome;
+  }
+
   async function checkConnection() {
-    const key = getKey();
+    storeCurrent();
+    const key = keys[current];
     if (!key || modelCheck) return;
     clearModelCheck();
     const check = new AbortController();
     modelCheck = check;
     const { signal } = check;
-    const assignments = new Map();
+    const meta = PROVIDERS[current];
     const selections = getModels();
-    for (const stage of stages) {
-      const model = selections[stage.id];
-      if (!assignments.has(model)) assignments.set(model, []);
-      assignments.get(model).push(stage.name);
+    // Test the models this provider will actually run, or its first suggestion when none is assigned.
+    const assigned = new Map();
+    for (const { id, name } of stages) {
+      const model = selections[id];
+      if (routeOf(model).provider !== current) continue;
+      if (!assigned.has(model)) assigned.set(model, []);
+      assigned.get(model).push(name);
     }
-    updateKeyControls();
-    status.textContent = "Checking your OpenRouter key…";
-    try {
-      await verifyKey(key, signal);
-      signal.throwIfAborted();
-    } catch (error) {
-      if (signal.aborted) return;
-      verified = false;
-      status.textContent = error.message;
+    if (!assigned.size && meta.models[0]) assigned.set(composeModel(current, meta.models[0]), ["Suggested model"]);
+    const base = current === "custom" ? cleanBase(customBase) : "";
+    if (current === "custom" && !base) {
+      status.textContent = "Enter a service address that starts with https://.";
       modelCheck = undefined;
       updateKeyControls();
       return;
     }
+    updateKeyControls();
 
-    verified = true;
-    status.textContent = "Key accepted. Checking assigned models…";
+    if (current === "openrouter") {
+      status.textContent = "Checking your OpenRouter key…";
+      try {
+        await verifyKey(key, signal);
+        signal.throwIfAborted();
+      } catch (error) {
+        if (signal.aborted) return;
+        verified = false;
+        status.textContent = error.message;
+        modelCheck = undefined;
+        updateKeyControls();
+        return;
+      }
+      verified = true;
+    }
+    status.textContent = `Testing ${meta.name}…`;
     modelResults.hidden = false;
-    const accountModels = [...assignments.keys()].some(model => !isFreeModel(model))
+    const accountModels = current === "openrouter" && [...assigned.keys()].some((model) => !isFreeModel(model))
       ? availableModels(key, signal) : Promise.resolve(null);
 
-    const states = await Promise.all([...assignments].map(async ([model, agents]) => {
-      const row = document.createElement("li");
-      const title = document.createElement("strong");
-      const names = document.createElement("span");
-      const outcome = document.createElement("span");
-      title.textContent = model;
-      names.textContent = agents.join(", ");
-      outcome.textContent = "Checking…";
-      row.append(title, names, outcome);
-      modelResults.append(row);
+    const states = await Promise.all([...assigned].map(async ([model, agents]) => {
+      const outcome = addResult(routeOf(model).bare, agents.join(", "));
       let result;
       try {
-        result = await checkModel(key, model, accountModels, signal);
+        if (current === "openrouter") {
+          result = await checkOpenRouterModel(key, model, accountModels, signal);
+        } else {
+          await testProvider({ model, key, base, signal });
+          result = { state: "ready", text: "Replied to a short test." };
+        }
       } catch (error) {
-        const text = error.name === "TimeoutError" ? "OpenRouter did not reply in time. Try checking again."
-          : error.name === "TypeError" ? "Couldn’t reach OpenRouter from this browser." : error.message;
+        const text = error.name === "TimeoutError" ? `${meta.name} did not reply in time. Try testing again.`
+          : error.name === "TypeError" ? `Couldn’t reach ${meta.name} from this browser.` : error.message;
         result = { state: "warning", text };
       }
       if (!signal.aborted) {
@@ -404,10 +578,10 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
       return result.state;
     }));
     if (signal.aborted) return;
-    const warnings = states.filter(state => state === "warning").length;
+    const warnings = states.filter((state) => state === "warning").length;
     status.textContent = warnings
-      ? `Key accepted. ${warnings} ${warnings === 1 ? "model needs" : "models need"} attention.`
-      : "Key accepted. Model checks complete.";
+      ? `${warnings} ${warnings === 1 ? "model needs" : "models need"} attention.`
+      : `${meta.name} is connected.`;
     modelCheck = undefined;
     updateKeyControls();
   }
@@ -447,6 +621,8 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
     const code = url.searchParams.get("code");
     const state = url.searchParams.get("state");
     const pending = readStorage("sessionStorage", authorizationStorage);
+    current = "openrouter";
+    renderProvider();
     try {
       sessionStorage.removeItem(authorizationStorage);
       for (const name of [authMarker, "code", "state", "error", "error_description"]) url.searchParams.delete(name);
@@ -493,11 +669,13 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
   trigger.addEventListener("click", open);
   field("close").addEventListener("click", () => root.close());
   root.addEventListener("close", clearPassphrase);
-  keyInput.addEventListener("input", () => {
-    clearPassphrase();
-    keyChanged();
-    status.textContent = getKey() ? "Key available for this tab." : "";
-  });
+  for (const input of [keyInput, baseInput]) {
+    input.addEventListener("input", () => {
+      clearPassphrase();
+      keyChanged();
+      status.textContent = keyInput.value.trim() ? `${PROVIDERS[current].name} key available for this tab.` : "";
+    });
+  }
   field("check").addEventListener("click", checkConnection);
   field("authorize").addEventListener("click", authorize);
   field("refresh").addEventListener("click", loadCatalog);
@@ -511,21 +689,32 @@ export function mountConnection({ root, trigger, onChange, stages, defaultModel 
       void applyPassphrase();
     }
   });
+  field("remove").addEventListener("click", () => {
+    keyInput.value = "";
+    keys[current] = "";
+    keyChanged();
+    status.textContent = `${PROVIDERS[current].name} key removed from this tab. Save again to update the saved copy.`;
+  });
   field("forget").addEventListener("click", () => {
     try {
-      if (savedKey) localStorage.removeItem(keyStorage);
-      savedKey = null;
-      keyInput.value = "";
+      localStorage.removeItem(keysStorage);
+      localStorage.removeItem(legacyKeyStorage);
+      savedRecord = null;
+      legacyRecord = null;
+      for (const id of PROVIDER_ORDER) keys[id] = "";
+      customBase = "";
+      renderProvider();
       keyChanged();
       clearPassphrase();
-      status.textContent = "Key removed from this browser.";
+      status.textContent = "Keys removed from this browser.";
     } catch {
-      status.textContent = "Couldn’t remove the saved key from this browser.";
+      status.textContent = "Couldn’t remove the saved keys from this browser.";
     }
   });
 
-  if (validSavedKey(savedKey)) status.textContent = "Unlock your saved key or paste a key for this tab.";
+  renderProvider();
+  if (validSavedKey(savedRecord) || validSavedKey(legacyRecord)) status.textContent = "Unlock your saved keys or paste a key for this tab.";
   updateKeyControls();
   void finishAuthorization();
-  return { open, getKey, getModels };
+  return { open, getKey, getProviders, getModels };
 }
