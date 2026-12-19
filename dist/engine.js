@@ -191,13 +191,25 @@ const openRouter = (path, options) => send(API + path, options);
 
 // Every provider speaks one of two formats. Only OpenRouter gets response_format and routing fields;
 // the prompts already ask for one JSON object and parseOutput accepts a fenced one.
-// Reasoning models spend hidden thinking tokens from the same limit as the visible reply, so the
-// stage budgets are only the reply size. The limit sent is a ceiling: nothing unused is billed.
-const THINKING_ROOM = 3;
-const OUTPUT_CEILING = 16_000;
+// Output limits are ceilings, never targets: nothing unused is billed. Reasoning models spend hidden
+// thinking tokens from the same limit, and lyrics are long, so every stage asks for the largest
+// limit. A model that refuses that size is asked again with progressively smaller ones.
+const OUTPUT_CEILINGS = [64_000, 32_000, 16_000, 8_192];
 
-async function complete({key, model, messages, signal, maxTokens: replyTokens, probe = false, base, allowLength = false}) {
-  const maxTokens = allowLength || probe ? replyTokens : Math.min(replyTokens * THINKING_ROOM, OUTPUT_CEILING);
+async function complete(options) {
+  if (options.allowLength || options.probe) return completeOnce(options);
+  const sizes = OUTPUT_CEILINGS.filter(size => size >= options.maxTokens);
+  for (let i = 0; i < sizes.length; i += 1) {
+    try {
+      return await completeOnce({ ...options, maxTokens: sizes[i] });
+    } catch (error) {
+      // 400: the model's own maximum is lower than the ask. Anything else is a real failure.
+      if (error.status !== 400 || i === sizes.length - 1) throw error;
+    }
+  }
+}
+
+async function completeOnce({key, model, messages, signal, maxTokens, probe = false, base, allowLength = false}) {
   const { provider, bare } = routeOf(model);
   const meta = PROVIDERS[provider];
   const name = meta.name;

@@ -189,6 +189,16 @@ test('stage budgets leave room for hidden reasoning, and a spent budget is expla
       runTrack({ ...base, models: { default: 'relayai/gpt-6.2-sol' }, providers: { relayai: { key: 'k' } } }),
       /used its whole output limit/,
     );
-    assert.equal(stub.calls[0].body.max_completion_tokens, 7800);
+    assert.equal(stub.calls[0].body.max_completion_tokens, 64000);
+  } finally { stub.restore(); }
+});
+
+test('a model that refuses the largest output limit is asked again with a smaller one', async () => {
+  const stub = captureFetch((url, call) => (call.body.max_completion_tokens ?? 0) > 16_000
+    ? new Response('{}', { status: 400 })
+    : new Response(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '' } }] }), { status: 200 }));
+  try {
+    await assert.rejects(runTrack({ ...base, models: { default: 'relayai/m' }, providers: { relayai: { key: 'k' } } }), /used its whole output limit/);
+    assert.deepEqual(stub.calls.map(c => c.body.max_completion_tokens), [64000, 32000, 16000]);
   } finally { stub.restore(); }
 });
