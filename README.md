@@ -25,7 +25,9 @@ Sites serves the static files. The browser runs the interface, coordinates the f
 | [`dist/index.html`](dist/index.html) | Studio page, composer, output tabs, agent guide, and dialogs. |
 | [`dist/studio.js`](dist/studio.js) | Input state, Auto and locks, run and cancel actions, progress, browser history, copy, and download. |
 | [`dist/engine.js`](dist/engine.js) | Agent prompts and profiles, slider definitions, OpenRouter requests, turn order, and output validation. |
-| [`dist/references.js`](dist/references.js) | Syndicate canon, unseeded story tensions, and selection of writing techniques. |
+| [`dist/references.js`](dist/references.js) | Syndicate canon, unseeded story tensions, the voice brief and original voice examples, and selection of optional writing techniques. |
+| [`dist/revision.js`](dist/revision.js) | Numbered draft lines, protected lines, and all-or-nothing application of Brayne’s line edits. |
+| [`tests/`](tests/) | Offline checks. Kept outside `dist/` so they are never served. |
 | [`dist/connection.js`](dist/connection.js) | Key entry and authorization, encrypted saving, model selection, and connection checks. |
 | [`dist/studio.css`](dist/studio.css), [`dist/brand.tokens.css`](dist/brand.tokens.css), [`dist/assets/`](dist/assets/) | Studio layout, shared brand tokens, and artwork from the supplied brand reference. |
 | [`.openai/hosting.json`](.openai/hosting.json) | Existing Sites project identity and the static directory it serves. |
@@ -35,9 +37,14 @@ Sites serves the static files. The browser runs the interface, coordinates the f
 [`runTrack`](dist/engine.js) is the generation entry point. Each turn makes one OpenRouter chat completion with `response_format` set to `json_object`. The engine validates the reply and passes the usable result forward before starting the next turn.
 
 1. **Paradoxic** (`paradoxic`) finds the central contradiction, title, concrete anchor image, and emotional arc. With **Let Paradoxic steer** enabled, he assigns the sliders left on Auto. Those values govern the real run and appear in **Session notes**.
-2. **The Chrononaut Technician** (`chrononaut`) creates the Suno style draft, tempo and rhythmic feel, and bracketed arrangement cues.
-3. **Brayne Snax** (`brayne_snax`) writes the original verses and hook from the brief and the production plan. He can draw on the selected writing techniques for rhyme, phrasing, and rhythmic turns.
-4. **MR. E** (`mr_e`) prepares the final lyrics and style fields. He can change pacing, punctuation, and performance cues while preserving Brayne’s sung words and their order. If his lyric version exceeds the cap or changes the sung words, the engine keeps Brayne’s draft and fits in the Chrononaut’s cues where it can.
+2. **The Chrononaut Technician** (`chrononaut`) creates the Suno style draft, tempo and rhythmic feel, and bracketed arrangement cues, including where a run of words can spill over the beat.
+3. **Brayne Snax** (`brayne_snax`) writes the first draft from the brief, the production plan, the voice brief, and the voice examples.
+4. **Brayne Snax revises** (request id `revision`, same model, context, and examples) reads the numbered draft and returns a craft note plus line edits, or no edits. Edits use original line numbers, may not touch section labels or any full line that also appears on its own line in your prompt, and are applied all or nothing. Brayne’s progress step shows “Revising lyrics”.
+5. **MR. E** (`mr_e`) prepares the final lyrics and style fields from the chosen lyrics only. He can change pacing, punctuation, and cues while preserving the sung words and their order. If his version exceeds the cap or changes the words, the engine keeps the chosen lyrics and fits in the Chrononaut’s cues where it can.
+
+**Cost:** a completed track makes **five** OpenRouter requests, shown beside Generate. There are no automatic retries.
+
+**Revision outcomes** are saved with the session as `track.revision`: `revised` (the first draft is kept for comparison in a collapsed block in Session notes), `kept` (no edits or identical text), or `unavailable` (invalid JSON, timeout, rejected edits, copied examples, stock phrases, or over 5,000 characters; the first draft stands). Only cancellation stops the run. Copy and download always use the finished track alone. Older sessions without revision data still open.
 
 The four roles share one orchestrator. For continuity, each stage can receive its own short wake note from the most recent completed track. Paradoxic also sees the previous title and concept to help vary the next track. A failed turn stops the run and identifies the agent and model in the error.
 
@@ -46,9 +53,9 @@ The four roles share one orchestrator. For continuity, each stage can receive it
 - The prompt takes up to **5,000 characters** and reaches all four turns. A supplied brief governs the song’s subject and setting. A blank brief starts from one of six Syndicate tensions and skips the previous tension when that history is available.
 - A numeric slider setting is a lock, including zero. With steering on, `null` means Auto. With steering off, untouched sliders use their defaults. Paradoxic’s resolved settings go into `creative_directive` for the other three turns. The resolved length also sets their `lyric_budget`.
 - **Lyrics length** is a target from **1,700 to 5,000**, with a default of **3,300** and 100-character slider steps. The engine budgets some space for cues. Finished lyrics have a hard **5,000-character** cap including cues, spaces, and line breaks. The separate style field has a **1,000-character** cap.
-- **Writing style** (`style_blend`) runs from the agents’ style at 0 to the user’s style at 100. At 0, Brayne gets no writing reference cards. Above 0, he gets two selected technique cards, with the dial controlling how strongly to apply them. The cards describe craft such as cadence and wordplay. The lyric language remains original.
+- **Writing style** (`style_blend`) runs from the agents’ style at 0 to the user’s style at 100. At 0, Brayne gets no writing reference cards. Above 0, every later turn gets the same voice brief and the writing turns get original example verses (1 at 1–49, 2 at 50–79, 3 at 80–100). The brief says how far the voice reaches, from an occasional influence to the whole verse. At 0 no brief, examples, or technique cards are sent. **Rhymes** independently sets how often echoes land: spaced below 35, interlocked at 70 or more, alternating between. The two existing technique cards are optional extras and skip cards that contradict the Rhymes setting. An explicit instruction in your prompt outranks a slider in the passage it covers, though locked numbers stay as set.
 
-`references.js` distills the supplied Syndicate lore and lyric-reference material into shared canon and writing cards. The character profiles inform the live system prompts in `engine.js`. `STAGES` in that file supplies the visible role labels, bios, and progress messages for **Meet the agents** and the progress rail. To grant an agent a new capability, trace the value from its prompt and validated reply to the point where the app or next agent uses it.
+`references.js` holds the Syndicate canon, writing cards, and newly written voice examples; none are passages from the writer’s private archive. The character profiles inform the live system prompts in `engine.js`. `STAGES` in that file supplies the visible role labels, bios, and progress messages for **Meet the agents** and the progress rail. To grant an agent a new capability, trace the value from its prompt and validated reply to the point where the app or next agent uses it.
 
 ## OpenRouter and browser data
 
@@ -62,14 +69,19 @@ The four roles share one orchestrator. For continuity, each stage can receive it
 Use the local studio for desktop and mobile checks. Run syntax checks on the JavaScript you change.
 
 ```sh
+node --test
+node tests/studio-smoke.mjs
 node --check dist/engine.js
+node --check dist/revision.js
 node --check dist/references.js
 node --check dist/connection.js
 node --check dist/studio.js
 git diff --check
 ```
 
-For a generation change, call `runTrack` with a dummy key, a `models.default` value, and an injected `request` function that returns fixture replies for the four stage IDs. The stub receives `{ key, model, messages, signal, maxTokens, stage }`. Inspect the JSON context in `messages` to verify that manual locks, Paradoxic’s Auto choices, and the character budget reach the next turn. `onStage(id, state, detail)` exposes progress for a UI smoke test. Use mocked replies to exercise generation without spending OpenRouter credits.
+`node --test` runs the engine and revision checks. `tests/studio-smoke.mjs` serves `dist/` on localhost with Playwright, intercepts every provider call, and blocks other network. These prove ordering, routing, guards, fallbacks and UI states; they cannot show whether the writing is better. Judge that by listening, comparing first and final verses on a comic premise, a quiet personal one, and a single verse without a chorus.
+
+For a generation change, call `runTrack` with a dummy key, a `models.default` value, and an injected `request` function that returns fixture replies for the five request IDs (`paradoxic`, `chrononaut`, `brayne_snax`, `revision`, `mr_e`). The stub receives `{ key, model, messages, signal, maxTokens, stage }`. Inspect the JSON context in `messages` to verify that manual locks, Paradoxic’s Auto choices, and the character budget reach the next turn. `onStage(id, state, detail)` exposes progress for a UI smoke test. Use mocked replies to exercise generation without spending OpenRouter credits.
 
 The GitHub remote is [JadedLegend/CrypticGen](https://github.com/JadedLegend/CrypticGen). Sites has a separate source repository for deployments.
 

@@ -196,15 +196,17 @@ function setStage(id, state = '', detail) {
   if (!stage) return;
   stage.node.dataset.state = state;
   stage.marker.textContent = state === 'done' ? '✓' : state === 'failed' ? '!' : String(stage.index + 1);
-  stage.detail.textContent = state === 'active' ? `Now · ${stage.info.turn}`
+  const revising = state === 'active' && detail === 'Revising lyrics';
+  stage.detail.textContent = revising ? 'Now · Revising lyrics'
+    : state === 'active' ? `Now · ${stage.info.turn}`
     : state === 'done' ? 'Complete' : state === 'failed' ? 'Needs attention' : stage.info.turn;
   if (state === 'active') {
     stage.node.setAttribute('aria-current', 'step');
-    message(stage.info.working);
+    message(revising && stage.info.revising ? stage.info.revising : stage.info.working);
   } else {
     stage.node.removeAttribute('aria-current');
   }
-  if (typeof detail === 'string' && detail) stage.node.title = detail;
+  if (typeof detail === 'string' && detail && !revising) stage.node.title = detail;
   else stage.node.title = stage.info.role;
 }
 
@@ -322,6 +324,18 @@ function showTrack(track) {
     if (typeof value !== 'string' || !value) continue;
     const section = make('section', 'note');
     section.append(make('h4', '', name), make('p', '', value));
+    notes.append(section);
+  }
+  const revision = track.revision;
+  if (revision && ['revised', 'kept', 'unavailable'].includes(revision.status)) {
+    const label = { revised: 'Revised', kept: 'Kept as written', unavailable: 'Revision unavailable, first draft kept' }[revision.status];
+    const section = make('section', 'note revision-note');
+    section.append(make('h4', '', 'Lyric revision'), make('p', '', typeof revision.note === 'string' && revision.note ? `${label}. ${revision.note}` : `${label}.`));
+    if (revision.status === 'revised' && typeof revision.firstDraft === 'string' && revision.firstDraft) {
+      const draft = make('details', 'first-draft');
+      draft.append(make('summary', '', 'Compare with the first draft'), make('div', 'track-text', revision.firstDraft));
+      section.append(draft);
+    }
     notes.append(section);
   }
   const resolved = make('section', 'note resolved');

@@ -430,6 +430,12 @@ textarea::placeholder, input::placeholder { color: var(--ink-muted); opacity: 1;
   background: color-mix(in oklab, var(--cyan) 76%, var(--paper));
   border-color: var(--cyan);
 }
+.request-notice {
+  padding-top: var(--space-2);
+  color: var(--ink-muted);
+  font-size: .8rem;
+  line-height: 1.48;
+}
 .compose-status {
   min-height: 16px;
   padding-top: var(--space-2);
@@ -512,6 +518,17 @@ textarea::placeholder, input::placeholder { color: var(--ink-muted); opacity: 1;
   font-size: var(--size-small);
   line-height: 1.55;
 }
+.first-draft { margin-top: var(--space-3); }
+.first-draft summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--cyan);
+  cursor: pointer;
+  font: 400 var(--size-micro) var(--font-data);
+}
+.first-draft summary:hover { color: var(--paper); }
+.first-draft .track-text { margin-top: var(--space-2); }
 .resolved-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 18px; margin: 10px 0 0; }
 .resolved-values div { display: flex; justify-content: space-between; gap: var(--space-2); font-size: .8rem; }
 .resolved-values .length-setting { grid-column: 1 / -1; }
