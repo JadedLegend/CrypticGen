@@ -1,0 +1,9 @@
+{
+  "name": "crypticgen",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "smoke": "node tests/studio-smoke.mjs"
+  }
+}
