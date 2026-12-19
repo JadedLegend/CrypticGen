@@ -148,8 +148,12 @@ export function chooseReferences({ seed = "", anchor = "", levers = {}, previous
   const chosenAnchor = anchor.trim() || theme.premise;
   const context = `${seed}\n${chosenAnchor}`;
   const recent = new Set((previous?.references ?? []).map(({ id }) => id));
+  const density = levers.density;
+  // Cards that push against the resolved Rhymes setting would contradict the voice brief.
+  const usable = modules.filter(({ levers: axes }) =>
+    !(density >= 70 && axes.includes("-density")) && !(density < 35 && axes.includes("density")));
 
-  const ranked = modules.map(module => {
+  const ranked = usable.map(module => {
     const { id } = module.reference;
     let score = theme.modules.includes(id) ? 1.5 : 0;
     for (const axis of module.levers) {
@@ -167,4 +171,86 @@ export function chooseReferences({ seed = "", anchor = "", levers = {}, previous
   );
 
   return { anchor: chosenAnchor, references: [first.reference, second.reference] };
+}
+
+// Original demonstrations of a sound carrying an idea. They show how, never what to write.
+export const VOICE_EXAMPLES = [
+  {
+    id: "tender-fold",
+    mood: "tender",
+    text: [
+      "She folds the fog of the afternoon in with the laundry,",
+      "lays the lost hours flat as shirts.",
+      "\u201cWho\u2019s that?\u201d \u201cI\u2019m the one who learned your name by heart,",
+      "then learned the heart by what it hurts.\u201d",
+    ].join("\n"),
+    sounds: "f and l consonants run through the first lines (folds, fog, afternoon, laundry, lost, flat). Learned, heart, hurts chain an r-vowel across the line break.",
+    turn: "\u201cBy heart\u201d moves from memorizing a name to knowing a person through what hurts. There is no punchline; the last clause just sits.",
+  },
+  {
+    id: "wry-hold",
+    mood: "wry",
+    text: [
+      "Hold music\u2019s playing Clair de Lune for the fifth time,",
+      "my conscience on line two, polite, patient, paid by the minute.",
+      "\u201cYour call is important.\u201d Important to whom? Mine\u2019s",
+      "the one that\u2019s missing: I\u2019m minus the \u201cme\u201d in the \u201cmeantime.\u201d",
+    ].join("\n"),
+    sounds: "p carries the second line (polite, patient, paid, minute). Important repeats, then mine, minus, me, meantime keep an m-n family alive past the line break.",
+    turn: "Meantime splits into a mean time and a me-less time, so a joke about hold music becomes a confession about absence.",
+  },
+  {
+    id: "confront-net",
+    mood: "confrontational",
+    text: [
+      "You call it a safety net \u2014 nets catch, nets keep, nets sell;",
+      "you weigh me by the pound and name the weight \u201cworth.\u201d",
+      "I\u2019m not the fish you\u2019re fishing for, I\u2019m the fault line in the dock:",
+      "put your ear to the planks and hear the hull\u2019s whole hurt.",
+    ].join("\n"),
+    sounds: "Net repeats until it turns into a verb of selling. Weigh, weight, worth overlap; fault, fish, fishing, for share f; hull\u2019s, whole, hurt chain a vowel through the last line.",
+    turn: "Safety net becomes a trap, weight becomes worth, and hull\u2019s whole hurt makes a damaged boat sound like a person asking to be heard.",
+  },
+];
+
+function exampleOrder(density) {
+  const [tender, wry, confront] = VOICE_EXAMPLES;
+  if (density < 35) return [tender, wry, confront];
+  if (density >= 70) return [confront, wry, tender];
+  return [wry, tender, confront];
+}
+
+function frequencyAdvice(style, density) {
+  if (!Number.isFinite(density)) return "";
+  const level = `Rhymes is set to ${density}/100. `;
+  if (density < 35) {
+    const room = style >= 80
+      ? "Keep the phrasing, sound pivots and asides, and rhyme sparingly. "
+      : "";
+    return level + room + "Space the echoes: let one clear sound link land, then leave room for plain speech, silence or a short aside before the next.";
+  }
+  if (density >= 70) {
+    return level + "Interlock the echoes: let multisyllabic runs and alliteration overlap inside lines and across line breaks, then break the pattern on purpose where the meaning needs to land.";
+  }
+  return level + "Alternate runs and rests: a dense run of linked sounds, then a plainer line, so the density feels chosen.";
+}
+
+// Returns null when the writer's voice is off, otherwise a brief for every turn plus examples for the writing turns.
+export function chooseVoice(style, density) {
+  if (!Number.isFinite(style) || style <= 0) return null;
+  const level = Math.min(100, style);
+  const [reach, count] = level >= 80
+    ? ["Apply this voice throughout the verses; a hook can stay sparse.", 3]
+    : level >= 50
+      ? ["Apply this voice in whole passages of the verses, one or two stretches where sound drives the thought, and write the rest plainly.", 2]
+      : ["Use this voice as an occasional influence: a few moments where a sound opens a second meaning, with the rest in the agents\u2019 own manner.", 1];
+  const brief = [
+    `Writing style is ${level}/100.`,
+    "The writer lets sound lead the next thought: stressed consonants and multisyllable echoes cross word boundaries, several rhyme families overlap, a sentence runs past the bar or stops for a two-word aside, and a spoken interruption can turn a verse.",
+    "A sound link earns its place only when it changes the meaning of the line. Keep strong plain lines plain.",
+    reach,
+    frequencyAdvice(level, density),
+    "An explicit instruction in the user\u2019s seed outranks this brief in the passage it covers. Do not require a chorus, punchline, lore reference or rhyme quota.",
+  ].filter(Boolean).join(" ");
+  return { brief, examples: exampleOrder(density).slice(0, count).map(({ text, sounds, turn }) => ({ text, sounds, turn })) };
 }
