@@ -181,3 +181,14 @@ test('replies with reasoning tags, prose, or a fence around the JSON are still r
     finally { stub.restore(); }
   }
 });
+
+test('stage budgets leave room for hidden reasoning, and a spent budget is explained', async () => {
+  const stub = captureFetch(() => new Response(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '' } }] }), { status: 200 }));
+  try {
+    await assert.rejects(
+      runTrack({ ...base, models: { default: 'relayai/gpt-6.2-sol' }, providers: { relayai: { key: 'k' } } }),
+      /used its whole output limit/,
+    );
+    assert.equal(stub.calls[0].body.max_completion_tokens, 7800);
+  } finally { stub.restore(); }
+});

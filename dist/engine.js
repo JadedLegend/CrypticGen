@@ -191,7 +191,13 @@ const openRouter = (path, options) => send(API + path, options);
 
 // Every provider speaks one of two formats. Only OpenRouter gets response_format and routing fields;
 // the prompts already ask for one JSON object and parseOutput accepts a fenced one.
-async function complete({key, model, messages, signal, maxTokens, probe = false, base, allowLength = false}) {
+// Reasoning models spend hidden thinking tokens from the same limit as the visible reply, so the
+// stage budgets are only the reply size. The limit sent is a ceiling: nothing unused is billed.
+const THINKING_ROOM = 3;
+const OUTPUT_CEILING = 16_000;
+
+async function complete({key, model, messages, signal, maxTokens: replyTokens, probe = false, base, allowLength = false}) {
+  const maxTokens = allowLength || probe ? replyTokens : Math.min(replyTokens * THINKING_ROOM, OUTPUT_CEILING);
   const { provider, bare } = routeOf(model);
   const meta = PROVIDERS[provider];
   const name = meta.name;
@@ -237,7 +243,7 @@ async function complete({key, model, messages, signal, maxTokens, probe = false,
   }
   if (truncated && !allowLength) {
     throw new Error(probe ? 'The model used up the short test budget before replying.'
-      : 'The model reached its output limit before finishing. Try a different model.');
+      : 'The model used its whole output limit before finishing, often on hidden reasoning. Try a model with less reasoning, or a non-reasoning version.');
   }
   if (!readText(text)) throw new Error('The model returned an empty response.');
   return text;
@@ -250,7 +256,7 @@ export async function testProvider({ model, key, base, signal }) {
     { role: 'user', content: 'Reply with OK.' },
   ];
   try {
-    await complete({ key, model, messages, signal, maxTokens: 64, base, allowLength: true });
+    await complete({ key, model, messages, signal, maxTokens: 1024, base, allowLength: true });
   } catch (error) {
     signal?.throwIfAborted();
     if (error.message.startsWith('Could not connect')) {
