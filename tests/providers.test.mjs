@@ -144,3 +144,40 @@ test('a custom route needs a key and a valid address before anything is sent', a
     assert.equal(stub.calls.length, 0);
   } finally { stub.restore(); }
 });
+
+import { runTrack as runForJson } from '../dist/engine.js';
+
+test('OpenRouter models without JSON mode are retried without it', async () => {
+  const stub = captureFetch((url, call) => call.body.response_format
+    ? new Response('{}', { status: 404 })
+    : chat('{"ok":true}'));
+  try {
+    await testProvider({ model: 'vendor/plain-model', key: 'k' });
+    assert.equal(stub.calls.length, 2);
+    assert.deepEqual(stub.calls[0].body.response_format, { type: 'json_object' });
+    assert.equal(stub.calls[1].body.response_format, undefined);
+  } finally { stub.restore(); }
+});
+
+test('a real failure on an OpenRouter model is not retried', async () => {
+  const stub = captureFetch(() => new Response('{}', { status: 401 }));
+  try {
+    await assert.rejects(testProvider({ model: 'vendor/m', key: 'k' }), /did not accept this key/);
+    assert.equal(stub.calls.length, 1);
+  } finally { stub.restore(); }
+});
+
+test('replies with reasoning tags, prose, or a fence around the JSON are still read', async () => {
+  const fence = '`'.repeat(3);
+  const replies = [
+    '<think>Let me { think } about it</think>{"ok":true}',
+    'Sure! Here is the result:\n{"ok": true}\nHope that helps.',
+    `Here you go:\n${fence}json\n{"ok":true}\n${fence}\nDone.`,
+    'Note {not json} first. {"ok":true,"note":"has } brace"}',
+  ];
+  for (const text of replies) {
+    const stub = captureFetch(() => chat(text));
+    try { await testProvider({ model: 'custom/x', key: 'k', base: 'https://example.com/v1' }); }
+    finally { stub.restore(); }
+  }
+});
